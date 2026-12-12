@@ -28,6 +28,10 @@ export default defineConfig({
     entries: ["index.html"],
   },
   server: {
+    // Must match `devUrl` in src-tauri/tauri.conf.json. strictPort fails loudly
+    // instead of silently moving to 5174 while Tauri loads a blank 5173.
+    port: 5173,
+    strictPort: true,
     host: "0.0.0.0",
     allowedHosts: true,
     headers: {
