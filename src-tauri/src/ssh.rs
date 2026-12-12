@@ -1347,6 +1347,69 @@ impl Default for TerminalModeTracker {
     }
 }
 
+/// Strips historical OSC 52 clipboard escape sequences (`ESC ] 52 ; ... (BEL | ST)` and
+/// 8-bit `0x9D 52 ; ...`) from a scrollback replay buffer so re-attaching a terminal pane
+/// (pop-out window, dock-back, or Android Activity recreation) never replays a past TUI
+/// copy and silently overwrites the user's current clipboard.
+pub(crate) fn strip_osc52_sequences(input: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    let mut i = 0;
+    let len = input.len();
+    let mut out: Option<Vec<u8>> = None;
+    let mut copy_from = 0;
+
+    while i < len {
+        let prefix_len = if input[i] == 0x1b && input[i..].starts_with(b"\x1b]52;") {
+            5
+        } else if input[i] == 0x9d && input[i..].starts_with(b"\x9d52;") {
+            4
+        } else {
+            0
+        };
+
+        if prefix_len > 0 {
+            let buf = out.get_or_insert_with(|| Vec::with_capacity(len));
+            buf.extend_from_slice(&input[copy_from..i]);
+            i += prefix_len;
+            // Advance through OSC 52 payload until BEL (0x07), 7-bit ST (ESC \), 8-bit ST (0x9C),
+            // or VT500 abort (CAN 0x18 / SUB 0x1A).
+            while i < len {
+                match input[i] {
+                    0x07 | 0x9c => {
+                        i += 1;
+                        break;
+                    }
+                    0x1b if i + 1 < len && input[i + 1] == b'\\' => {
+                        i += 2;
+                        break;
+                    }
+                    0x1b if i + 1 < len => {
+                        // VT500: ESC followed by another sequence (e.g. CSI) aborts the OSC
+                        // without consuming ESC so the following sequence stays intact.
+                        break;
+                    }
+                    0x18 | 0x1a => {
+                        break;
+                    }
+                    _ => {
+                        i += 1;
+                    }
+                }
+            }
+            copy_from = i;
+        } else {
+            i += 1;
+        }
+    }
+
+    match out {
+        Some(mut buf) => {
+            buf.extend_from_slice(&input[copy_from..]);
+            std::borrow::Cow::Owned(buf)
+        }
+        None => std::borrow::Cow::Borrowed(input),
+    }
+}
+
 impl TerminalModeTracker {
     pub(crate) fn in_alt_screen(&self) -> bool {
         self.alt_screen.is_some()
@@ -1637,6 +1700,8 @@ impl TerminalModeTracker {
 
     /// Builds the full replay buffer to send on `ssh_attach` / `local_pty_attach`.
     ///
+    /// - Strips historical OSC 52 clipboard writes so re-attaching a pane never clobbers the
+    ///   user's current system clipboard with an earlier copy.
     /// - If the session is currently in the alternate screen buffer (`?1049h` / `?1047h` / `?47h`)
     ///   and the retained `scrollback` no longer contains the alternate-screen entry sequence
     ///   (because >256 KiB of TUI frames were emitted since startup), prepends the alternate-screen
@@ -1646,21 +1711,23 @@ impl TerminalModeTracker {
     ///   `?1015h`), application cursor keys (`?1h`), cursor visibility (`?25l`), and focus/paste
     ///   modes are guaranteed to be restored on the newly attached `xterm.js` instance.
     pub(crate) fn build_attach_replay(&self, scrollback: &[u8]) -> Vec<u8> {
+        let cleaned = strip_osc52_sequences(scrollback);
+        let sb = cleaned.as_ref();
         let suffix = self.active_modes_suffix();
         let mut prefix = Vec::new();
         if let Some(alt_mode) = self.alt_screen {
             let mut sb_tracker = Self::default();
-            sb_tracker.feed(scrollback);
+            sb_tracker.feed(sb);
             if !sb_tracker.in_alt_screen() {
                 prefix.extend_from_slice(format!("\x1b[?{alt_mode}h").as_bytes());
             }
         }
         if prefix.is_empty() && suffix.is_empty() {
-            return scrollback.to_vec();
+            return cleaned.into_owned();
         }
-        let mut out = Vec::with_capacity(prefix.len() + scrollback.len() + suffix.len());
+        let mut out = Vec::with_capacity(prefix.len() + sb.len() + suffix.len());
         out.extend_from_slice(&prefix);
-        out.extend_from_slice(scrollback);
+        out.extend_from_slice(sb);
         out.extend_from_slice(&suffix);
         out
     }
@@ -1786,5 +1853,48 @@ mod tests {
         assert!(tracker.in_alt_screen());
         let suffix = String::from_utf8(tracker.active_modes_suffix()).unwrap();
         assert_eq!(suffix, "\x1b=\x1b[?1000h\x1b[?1003h\x1b[?1006h\x1b[?2004h");
+    }
+
+    #[test]
+    fn strip_osc52_removes_bel_and_st_sequences_and_preserves_other_osc() {
+        // Fast path: unchanged when no OSC 52 is present
+        let plain = b"hello \x1b]7;file://host/tmp\x07 world";
+        assert!(matches!(strip_osc52_sequences(plain), std::borrow::Cow::Borrowed(_)));
+        assert_eq!(strip_osc52_sequences(plain).as_ref(), plain);
+
+        // Removes BEL-terminated, ST-terminated, and 8-bit OSC 52 while keeping OSC 0/7/8 and text
+        let mixed = concat!(
+            "before ",
+            "\x1b]52;c;SGVsbG8=\x07",
+            "middle ",
+            "\x1b]0;Title\x07",
+            "\x1b]52;pc;V29ybGQ=\x1b\\",
+            " after"
+        )
+        .as_bytes();
+        assert_eq!(
+            strip_osc52_sequences(mixed).as_ref(),
+            b"before middle \x1b]0;Title\x07 after"
+        );
+
+        // Handles 8-bit OSC 52 (0x9d), ESC-aborted malformed OSC 52, and unterminated trailing OSC 52 cleanly
+        let mut raw = b"ok".to_vec();
+        raw.extend_from_slice(b"\x9d52;c;YWJj\x9c!");
+        raw.extend_from_slice(b"\x1b]52;c;aborted\x1b[31mred");
+        raw.extend_from_slice(b"\x1b]52;c;dHJ1bmNhdGVk");
+        assert_eq!(strip_osc52_sequences(&raw).as_ref(), b"ok!\x1b[31mred");
+    }
+
+    #[test]
+    fn attach_replay_strips_historical_osc52_while_preserving_modes() {
+        let mut tracker = TerminalModeTracker::default();
+        let stream = b"\x1b[?1049h\x1b[?1000h\x1b[?1006hTUI content\x1b]52;c;c2VjcmV0\x07more UI";
+        tracker.feed(stream);
+
+        let replay = tracker.build_attach_replay(stream);
+        let replay_str = String::from_utf8_lossy(&replay);
+        assert!(!replay_str.contains("\x1b]52;"));
+        assert!(replay_str.contains("TUI contentmore UI"));
+        assert!(replay_str.ends_with("\x1b[?1000h\x1b[?1006h"));
     }
 }

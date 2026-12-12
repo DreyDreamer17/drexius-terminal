@@ -80,6 +80,11 @@ import {
   type OptionAsMetaMode,
 } from '../lib/terminalInput';
 import {
+  Osc52Deduplicator,
+  formatDa1Response,
+  parseOsc52Clipboard,
+} from '../lib/terminalClipboard';
+import {
   commandHistoryStore,
   extractBracketedPastePayload,
   extractNextSuggestionWord,
@@ -381,6 +386,8 @@ export const TerminalPane = memo(function TerminalPane({
   const retryRef = useRef(0);
   const genRef = useRef(0);
   const onDataRef = useRef(onData);
+  const toastRef = useRef(toast);
+  toastRef.current = toast;
   const updateRef = useRef<(patch: Parameters<typeof registry.patch>[1]) => void>(() => {});
   const onChangeRef = useRef(onChange);
   const pendingSize = useRef<{ cols: number; rows: number } | null>(null);
@@ -1823,6 +1830,7 @@ export const TerminalPane = memo(function TerminalPane({
       cursorStyle,
       scrollback,
       macOptionIsMeta: optionAsMetaRef.current === 'both',
+      macOptionClickForcesSelection: true,
       allowProposedApi: true,
       allowTransparency: isTranslucent,
       customGlyphs: true,
@@ -1882,6 +1890,7 @@ export const TerminalPane = memo(function TerminalPane({
 
     // Inline image rendering (SIXEL & iTerm2 IIP graphics protocol)
     // Configured with a strict 32MB FIFO storage limit and pixel safety cap to avoid memory hogging
+    let imageAddonLoaded = false;
     try {
       const imageAddon = new ImageAddon({
         enableSizeReports: true,
@@ -1893,8 +1902,51 @@ export const TerminalPane = memo(function TerminalPane({
         iipSupport: true,
       });
       term.loadAddon(imageAddon);
+      imageAddonLoaded = true;
     } catch (e) {
       console.warn('Image addon failed to load:', e);
+    }
+
+    // Advertise OSC 52 clipboard support (`52`) in Primary Device Attributes (DA1)
+    // alongside ImageAddon's SIXEL/charset/color flags so remote TUIs & multiplexers
+    // (OpenCode, tmux, Neovim, Helix, Zellij) know OSC 52 clipboard writes work.
+    try {
+      term.parser?.registerCsiHandler?.({ final: 'c' }, (params) => {
+        if (params.length > 0 && params[0] !== 0) return true;
+        const coreService = (term as any)._core?.coreService;
+        if (typeof coreService?.triggerDataEvent !== 'function') return false;
+        coreService.triggerDataEvent(formatDa1Response(imageAddonLoaded));
+        return true;
+      });
+    } catch {
+      /* ignore unsupported parser API in mocks */
+    }
+
+    // OSC 52 — TUI clipboard write support (essential for remote SSH TUIs like OpenCode,
+    // Neovim, tmux, Zellij, Claude Code where remote `wl-copy`/`xclip`/`pbcopy` cannot reach
+    // the local clipboard). Clipboard read queries (`?`) are strictly blocked for security.
+    const osc52Dedup = new Osc52Deduplicator(250);
+    try {
+      term.parser?.registerOscHandler?.(52, (data: string) => {
+        const parsed = parseOsc52Clipboard(data);
+        if (parsed.kind !== 'write') {
+          return true;
+        }
+        if (!osc52Dedup.shouldAccept(parsed.text)) {
+          return true;
+        }
+        const sourceLabel = `Terminal (${isLocal ? 'Local' : hostRef.current.label})`;
+        bridge
+          .writeClipboard(parsed.text)
+          .then(() => {
+            toastRef.current('Copied to clipboard');
+          })
+          .catch(() => {});
+        bridge.addClipboardHistory(parsed.text, sourceLabel).catch(() => {});
+        return true;
+      });
+    } catch {
+      /* ignore unsupported parser API in mocks */
     }
 
     term.open(elRef.current!);
@@ -2433,8 +2485,11 @@ export const TerminalPane = memo(function TerminalPane({
         if (term.hasSelection()) {
           const sel = term.getSelection();
           if (sel) {
-            bridge.writeClipboard(sel).catch(() => {});
-            bridge.addClipboardHistory(sel, `Terminal (${isLocal ? 'Local' : host.label})`).catch(() => {});
+            bridge
+              .writeClipboard(sel)
+              .then(() => toastRef.current('Copied to clipboard'))
+              .catch(() => {});
+            bridge.addClipboardHistory(sel, `Terminal (${isLocal ? 'Local' : hostRef.current.label})`).catch(() => {});
           }
         }
         return false;
@@ -2696,19 +2751,34 @@ export const TerminalPane = memo(function TerminalPane({
     });
 
     // Copy on selection mouseup (Termius convenience & Clipboard history)
-    // Copies once on mouse release to prevent thrashing clipboard & flooding DB on every drag event (fixes H8)
+    // Track primary-button drag start inside the pane and copy on window mouseup so releasing
+    // a Shift/Option+Drag TUI selection slightly past the pane edge still copies reliably,
+    // and always runs after xterm's document mouseup listener finalizes the selection (fixes H8).
+    let selectionDragActive = false;
+    const handleMouseDownTrack = (e: MouseEvent) => {
+      if (e.button === 0) {
+        selectionDragActive = true;
+      } else if (e.button === 2 && term.hasSelection() && term.modes.mouseTrackingMode !== 'none') {
+        // When a user force-selected text in a mouse-tracking TUI (Shift/Option+Drag) and
+        // right-clicks to copy/open the context menu, prevent forwarding a stray right-click to the TUI.
+        e.stopPropagation();
+      }
+    };
     const handleMouseUpCopy = () => {
+      if (!selectionDragActive) return;
+      selectionDragActive = false;
       if (!copyOnSelectRef.current) return;
       if (term.hasSelection()) {
         const sel = term.getSelection();
         if (sel && sel.trim().length > 0) {
           bridge.writeClipboard(sel).catch(() => {});
-          bridge.addClipboardHistory(sel, `Terminal (${isLocal ? 'Local' : host.label})`).catch(() => {});
+          bridge.addClipboardHistory(sel, `Terminal (${isLocal ? 'Local' : hostRef.current.label})`).catch(() => {});
         }
       }
     };
     const elContainer = elRef.current;
-    elContainer?.addEventListener('mouseup', handleMouseUpCopy);
+    elContainer?.addEventListener('mousedown', handleMouseDownTrack, true);
+    window.addEventListener('mouseup', handleMouseUpCopy);
 
     registry.set({
       paneId: pane.id,
@@ -2813,7 +2883,8 @@ export const TerminalPane = memo(function TerminalPane({
       window.removeEventListener('keydown', handleAltSideTrack, true);
       window.removeEventListener('keyup', handleAltSideTrack, true);
       window.removeEventListener('blur', resetAltSides);
-      elContainer?.removeEventListener('mouseup', handleMouseUpCopy);
+      elContainer?.removeEventListener('mousedown', handleMouseDownTrack, true);
+      window.removeEventListener('mouseup', handleMouseUpCopy);
       helperTextarea?.removeEventListener('beforeinput', handleBeforeInput as EventListener, true);
       helperTextarea?.removeEventListener('compositionstart', handleCompositionStart as EventListener, true);
       helperTextarea?.removeEventListener('compositionupdate', handleCompositionUpdate as EventListener, true);
@@ -4053,17 +4124,17 @@ export const TerminalPane = memo(function TerminalPane({
 
       {/* Desktop Terminal Right-Click Context Menu */}
       {!mobile && contextMenu && (() => {
-        const menuWidth = 208;
-        const menuHeight = onSplitPane || onPopOut ? 252 : 160;
+        const hasSelection = !!termRef.current?.hasSelection();
+        const tuiMouseActive = (termRef.current?.modes.mouseTrackingMode ?? 'none') !== 'none';
+        const isMac = typeof navigator !== 'undefined' && /Macintosh|Mac OS X/i.test(navigator.userAgent);
+        const menuWidth = 224;
+        const menuHeight = (onSplitPane || onPopOut ? 252 : 160) + (tuiMouseActive && !hasSelection ? 22 : 0);
         const clampedX = typeof window !== 'undefined'
           ? Math.max(8, Math.min(contextMenu.x, window.innerWidth - menuWidth - 8))
           : contextMenu.x;
         const clampedY = typeof window !== 'undefined'
           ? Math.max(8, Math.min(contextMenu.y, window.innerHeight - menuHeight - 8))
           : contextMenu.y;
-
-        const hasSelection = !!termRef.current?.hasSelection();
-        const isMac = typeof navigator !== 'undefined' && /Macintosh|Mac OS X/i.test(navigator.userAgent);
 
         return (
           <div
@@ -4100,6 +4171,7 @@ export const TerminalPane = memo(function TerminalPane({
               <button
                 type="button"
                 disabled={!hasSelection}
+                title={!hasSelection && tuiMouseActive ? (isMac ? 'Hold ⌥+Drag to select text inside a TUI' : 'Hold Shift+Drag to select text inside a TUI') : undefined}
                 onClick={async () => {
                   setContextMenu(null);
                   const sel = termRef.current?.getSelection();
@@ -4128,6 +4200,11 @@ export const TerminalPane = memo(function TerminalPane({
                   {isMac ? '⌘C' : 'Ctrl+Shift+C'}
                 </kbd>
               </button>
+              {tuiMouseActive && !hasSelection && (
+                <div className="px-2.5 pb-1 text-[10px] text-slate-500">
+                  Tip: hold <span className="font-mono text-slate-400">{isMac ? '⌥' : 'Shift'}+Drag</span> to select in TUI
+                </div>
+              )}
 
               {/* Paste */}
               <button
