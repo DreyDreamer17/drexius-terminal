@@ -49,6 +49,7 @@ import {
   saveUserLayoutPresets,
   createUserPreset,
   getLayoutDescription,
+  titleForPaneCount,
 } from './lib/layoutPresets';
 import { LockScreen } from './components/LockScreen';
 import { LaunchSplash } from './components/LaunchSplash';
@@ -322,6 +323,7 @@ export default function App() {
   const [userPresets, setUserPresets] = useState<LayoutPreset[]>(() => loadUserLayoutPresets());
   const [showSavePresetModal, setShowSavePresetModal] = useState(false);
   const [presetNameInput, setPresetNameInput] = useState('');
+  const [presetTabNameInput, setPresetTabNameInput] = useState('');
   const [maximizedPaneId, setMaximizedPaneId] = useState<string | null>(null);
   const [draggedPaneId, setDraggedPaneId] = useState<string | null>(null);
   const [dropTargetPaneId, setDropTargetPaneId] = useState<string | null>(null);
@@ -1119,7 +1121,7 @@ export default function App() {
             tree,
             layout: undefined,
             activePaneId: newPane.id,
-            title: t.panes.length ? `${t.title.split(' +')[0]} +${panes.length - 1}` : h.label,
+            title: titleForPaneCount(t, panes.length, h.label),
           };
         })
       );
@@ -1201,6 +1203,14 @@ export default function App() {
     }
   }, [toast]);
 
+  /** Inline tab rename (double-click the tab title). Marks the tab custom so
+   *  split/close title recomputation leaves the chosen name alone. */
+  const renameTab = useCallback((tabId: string, title: string) => {
+    const trimmed = title.trim();
+    if (!trimmed) return;
+    setTabs((ts) => ts.map((t) => (t.id === tabId ? { ...t, title: trimmed, titleCustom: true } : t)));
+  }, []);
+
   const applyLayoutPreset = useCallback(
     (preset: LayoutPreset) => {
       const currentHost = activePane ? hostMap.get(activePane.hostId) : LOCAL_HOST;
@@ -1231,7 +1241,8 @@ export default function App() {
         const tree = (preset.tree ? fromPresetTree(preset.tree, ids) : null) ?? treeFromLayout(preset.layout, ids);
         const tab: Tab = {
           id: tabId,
-          title: preset.name,
+          title: preset.tabName?.trim() || preset.name,
+          titleCustom: !!preset.tabName?.trim(),
           color: theme.accent,
           panes: newPanes,
           tree,
@@ -1246,7 +1257,8 @@ export default function App() {
         const createdPopouts: PopoutPaneEntry[] = preset.popoutPanes.map((pp) => {
           const pane = resolvePresetPane(pp);
           const h = hostMap.get(pane.hostId);
-          const title = h?.label || pp.hostLabel || pp.label || (pane.isLocal ? 'Local Terminal' : 'Remote Session');
+          const baseTitle = h?.label || pp.hostLabel || pp.label || (pane.isLocal ? 'Local Terminal' : 'Remote Session');
+          const title = preset.tabName?.trim() ? `${preset.tabName.trim()} — ${baseTitle}` : baseTitle;
           return {
             pane,
             originTabId: tabId,
@@ -1289,12 +1301,13 @@ export default function App() {
     if (entriesWithBounds.length > 0) {
       setPoppedOutPanes(entriesWithBounds);
     }
-    const newPreset = createUserPreset(name, tree, activeTab.panes, hostMap, entriesWithBounds);
+    const newPreset = createUserPreset(name, tree, activeTab.panes, hostMap, entriesWithBounds, presetTabNameInput);
     const updated = [newPreset, ...userPresets];
     setUserPresets(updated);
     saveUserLayoutPresets(updated);
     setShowSavePresetModal(false);
     setPresetNameInput('');
+    setPresetTabNameInput('');
     toast(`Saved layout preset: ${name}`);
   };
 
@@ -1465,7 +1478,7 @@ export default function App() {
           tree,
           layout: undefined,
           activePaneId: t.activePaneId === paneId ? heir : t.activePaneId,
-          title: panes.length > 1 ? `${t.title.split(' +')[0]} +${panes.length - 1}` : hostMap.get(panes[0]?.hostId ?? '')?.label ?? t.title,
+          title: titleForPaneCount(t, panes.length, hostMap.get(panes[0]?.hostId ?? '')?.label ?? t.title),
         };
       }).filter((t) => t.kind === 'sftp' || t.panes.length);
     });
@@ -1498,7 +1511,9 @@ export default function App() {
         resume: true,
       };
       const h = hostMap.get(detachedPane.hostId);
-      const title = h?.label || (detachedPane.isLocal ? 'Local Terminal' : 'Remote Session');
+      const baseTitle = h?.label || (detachedPane.isLocal ? 'Local Terminal' : 'Remote Session');
+      // A renamed tab keeps its name visible in the popout (per-pane entries stay distinguishable).
+      const title = targetTab.titleCustom ? `${targetTab.title} — ${baseTitle}` : baseTitle;
       const entry: PopoutPaneEntry = {
         pane: detachedPane,
         originTabId: targetTab.id,
@@ -1525,10 +1540,7 @@ export default function App() {
               tree,
               layout: undefined,
               activePaneId: t.activePaneId === targetPane.id ? heir : t.activePaneId,
-              title:
-                panes.length > 1
-                  ? `${t.title.split(' +')[0]} +${panes.length - 1}`
-                  : hostMap.get(panes[0]?.hostId ?? '')?.label ?? t.title,
+              title: titleForPaneCount(t, panes.length, hostMap.get(panes[0]?.hostId ?? '')?.label ?? t.title),
             };
           })
           .filter((t) => t.kind === 'sftp' || t.panes.length > 0)
@@ -1696,7 +1708,7 @@ export default function App() {
               tree: nextTree,
               layout: undefined,
               activePaneId: freshPanes[freshPanes.length - 1].id,
-              title: `${t.title.split(' +')[0]} +${nextPanes.length - 1}`,
+              title: titleForPaneCount(t, nextPanes.length, h.label),
             };
           });
         }
@@ -2399,8 +2411,10 @@ export default function App() {
           changeActiveTabLayout={changeActiveTabLayout}
           equalizeActiveTab={equalizeActiveTab}
           setPresetNameInput={setPresetNameInput}
+          setPresetTabNameInput={setPresetTabNameInput}
           setShowSavePresetModal={setShowSavePresetModal}
           applyLayoutPreset={applyLayoutPreset}
+          onRenameTab={renameTab}
           handleDeletePreset={handleDeletePreset}
           broadcast={broadcast}
           setBroadcast={setBroadcast}
@@ -3087,6 +3101,8 @@ export default function App() {
           poppedOutPanes={poppedOutPanes}
           presetNameInput={presetNameInput}
           setPresetNameInput={setPresetNameInput}
+          presetTabNameInput={presetTabNameInput}
+          setPresetTabNameInput={setPresetTabNameInput}
           onSave={handleSavePreset}
           onClose={() => setShowSavePresetModal(false)}
         />

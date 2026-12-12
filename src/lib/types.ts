@@ -364,6 +364,8 @@ export interface LayoutPreset {
    *  presets saved before split trees existed, which are rebuilt from `layout`. */
   tree?: LayoutNode;
   panes: LayoutPresetPane[];
+  /** Optional tab title applied when this preset is loaded. Falls back to `name`. */
+  tabName?: string;
   /** Additional detached panes popped out to secondary monitors when this layout preset was saved. */
   popoutPanes?: LayoutPresetPane[];
   isBuiltin?: boolean;
@@ -374,6 +376,10 @@ export type TabKind = 'terminal' | 'sftp';
 export interface Tab {
   id: string;
   title: string;
+  /** True when the user renamed this tab (or it was named by a preset's tabName).
+   *  Custom titles are frozen: split/close handlers must not recompute them
+   *  from the host label or pane count. See titleForPaneCount in layoutPresets.ts. */
+  titleCustom?: boolean;
   color?: string | null;
   kind?: TabKind;
   sftpHostId?: string | null;

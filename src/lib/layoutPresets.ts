@@ -1,4 +1,4 @@
-import type { Layout, Host, Pane, LayoutPreset, LayoutPresetPane, PopoutPaneEntry } from './types.ts';
+import type { Layout, Host, Pane, Tab, LayoutPreset, LayoutPresetPane, PopoutPaneEntry } from './types.ts';
 import { leafIds, toPresetTree, type LayoutNode } from './splitTree.ts';
 
 export type { LayoutPreset, LayoutPresetPane };
@@ -102,13 +102,30 @@ export function saveUserLayoutPresets(presets: LayoutPreset[]): void {
   } catch {}
 }
 
+/**
+ * Derives a tab title after its pane count changes. Auto titles keep the
+ * "<base> +N" convention; a user-renamed tab (titleCustom) keeps its title
+ * verbatim at every pane count. `singlePaneTitle` is the title to use when
+ * the tab is back down to one pane and has no custom name.
+ */
+export function titleForPaneCount(
+  current: Pick<Tab, 'title' | 'titleCustom'>,
+  paneCount: number,
+  singlePaneTitle: string,
+): string {
+  if (current.titleCustom) return current.title;
+  if (paneCount > 1) return `${current.title.split(' +')[0]} +${paneCount - 1}`;
+  return singlePaneTitle;
+}
+
 /** Snapshot a tab's free-form arrangement (plus any popped-out panes). Panes are stored in visual order. */
 export function createUserPreset(
   name: string,
   tree: LayoutNode,
   panes: Pane[],
   hostMap: Map<string, Host>,
-  poppedOutEntries?: PopoutPaneEntry[]
+  poppedOutEntries?: PopoutPaneEntry[],
+  tabName?: string,
 ): LayoutPreset {
   const order = leafIds(tree);
   const byId = new Map(panes.map((p) => [p.id, p]));
@@ -145,6 +162,7 @@ export function createUserPreset(
   return {
     id: 'preset_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7),
     name: name.trim() || 'Custom Layout',
+    ...(tabName?.trim() ? { tabName: tabName.trim() } : {}),
     description: `${ordered.length} panes (${getLayoutDescription('custom')}${popoutSuffix})`,
     createdAt: Date.now(),
     layout: 'custom',

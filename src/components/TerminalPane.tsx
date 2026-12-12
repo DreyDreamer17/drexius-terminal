@@ -4078,7 +4078,7 @@ export const TerminalPane = memo(function TerminalPane({
       )}
 
       {status === 'disconnected' && !isLocal && (
-        <div className="absolute inset-x-3 bottom-3 flex items-center gap-3 rounded-xl border border-rose-400/20 bg-[#1a0d14]/90 px-4 py-3 shadow-2xl backdrop-blur">
+        <div className="absolute inset-x-3 bottom-3 z-30 flex items-center gap-3 rounded-xl border border-rose-400/20 bg-[#1a0d14]/90 px-4 py-3 shadow-2xl backdrop-blur">
           <History className="h-5 w-5 shrink-0 text-fuchsia-300" />
           <div className="min-w-0 flex-1">
             <div className="text-xs font-semibold text-white">Link dropped — session snapshot saved</div>
@@ -4089,14 +4089,15 @@ export const TerminalPane = memo(function TerminalPane({
           </div>
           {countdown !== null && <span className="text-[11px] text-slate-400">auto-resume in {countdown}s</span>}
           <button
+            type="button"
             onClick={() => connect(true)}
-            className="flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-cyan-400 to-fuchsia-400 px-3 py-1.5 text-xs font-semibold text-black"
+            className="flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-cyan-400 to-fuchsia-400 px-3 py-1.5 text-xs font-semibold text-black hover:brightness-110 active:scale-95 transition cursor-pointer"
           >
             <RotateCw className="h-3 w-3" />
             Resume
           </button>
           {countdown !== null && (
-            <button onClick={() => setCountdown(null)} className="text-[11px] text-slate-500 hover:text-slate-300">
+            <button type="button" onClick={() => setCountdown(null)} className="text-[11px] text-slate-500 hover:text-slate-300 cursor-pointer">
               cancel
             </button>
           )}

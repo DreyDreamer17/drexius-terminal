@@ -446,6 +446,8 @@ export interface SaveLayoutPresetModalProps {
   theme: DrexiusTheme;
   presetNameInput: string;
   setPresetNameInput: (v: string) => void;
+  presetTabNameInput: string;
+  setPresetTabNameInput: (v: string) => void;
   hostMap: Map<string, Host>;
   poppedOutPanes: PopoutPaneEntry[];
   onClose: () => void;
@@ -457,6 +459,8 @@ export function SaveLayoutPresetModal({
   theme,
   presetNameInput,
   setPresetNameInput,
+  presetTabNameInput,
+  setPresetTabNameInput,
   hostMap,
   poppedOutPanes,
   onClose,
@@ -496,6 +500,24 @@ export function SaveLayoutPresetModal({
                 if (e.key === 'Escape') onClose();
               }}
               placeholder="e.g. Full Stack Dev, Cloud Operations"
+              className="w-full rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:ring-1"
+              style={{ borderColor: `${theme.accent}60` }}
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-slate-300 mb-1.5">
+              Tab Name <span className="text-slate-500 font-normal">(optional)</span>
+            </label>
+            <input
+              type="text"
+              value={presetTabNameInput}
+              onChange={(e) => setPresetTabNameInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') onSave();
+                if (e.key === 'Escape') onClose();
+              }}
+              placeholder="Title the new tab when this preset is applied (defaults to the preset name)"
               className="w-full rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:ring-1"
               style={{ borderColor: `${theme.accent}60` }}
             />

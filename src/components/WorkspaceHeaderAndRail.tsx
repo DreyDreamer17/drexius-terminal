@@ -1,4 +1,4 @@
-import type { Dispatch, RefObject, SetStateAction } from 'react';
+import { useRef, useState, type Dispatch, type RefObject, type SetStateAction } from 'react';
 import {
   ArrowLeft,
   Boxes,
@@ -97,6 +97,7 @@ export interface WorkspaceHeaderProps {
   maximizedPaneId: string | null;
   toggleMaximizePane: (paneId?: string) => void;
   closeTab: (id: string) => void;
+  onRenameTab: (tabId: string, title: string) => void;
   quickBtnRef: RefObject<HTMLButtonElement | null>;
   quick: boolean;
   toggleQuick: () => void;
@@ -131,6 +132,7 @@ export interface WorkspaceHeaderProps {
   changeActiveTabLayout: (layout: Layout) => void;
   equalizeActiveTab: () => void;
   setPresetNameInput: Dispatch<SetStateAction<string>>;
+  setPresetTabNameInput: Dispatch<SetStateAction<string>>;
   setShowSavePresetModal: Dispatch<SetStateAction<boolean>>;
   applyLayoutPreset: (preset: LayoutPreset) => void;
   handleDeletePreset: (id: string, name: string) => void;
@@ -176,6 +178,7 @@ export function WorkspaceHeader({
   maximizedPaneId,
   toggleMaximizePane,
   closeTab,
+  onRenameTab,
   quickBtnRef,
   quick,
   toggleQuick,
@@ -210,6 +213,7 @@ export function WorkspaceHeader({
   changeActiveTabLayout,
   equalizeActiveTab,
   setPresetNameInput,
+  setPresetTabNameInput,
   setShowSavePresetModal,
   applyLayoutPreset,
   handleDeletePreset,
@@ -233,6 +237,19 @@ export function WorkspaceHeader({
   setZen,
   toast,
 }: WorkspaceHeaderProps) {
+  // Inline tab rename (double-click a tab title). Enter/blur commits, Escape
+  // cancels via the ref flag so the blur that follows Escape doesn't commit.
+  const [editingTabId, setEditingTabId] = useState<string | null>(null);
+  const [editingTitle, setEditingTitle] = useState('');
+  const renameCancelledRef = useRef(false);
+  const commitTabRename = (tabId: string) => {
+    setEditingTabId(null);
+    if (renameCancelledRef.current) {
+      renameCancelledRef.current = false;
+      return;
+    }
+    if (editingTitle.trim()) onRenameTab(tabId, editingTitle);
+  };
   return (
     <header
       className={cn(
@@ -381,7 +398,39 @@ export function WorkspaceHeader({
               ) : (
                 <span className={cn('h-1.5 w-1.5 shrink-0 rounded-full', dot)} />
               )}
-              <span className="truncate font-medium">{t.title}</span>
+              {editingTabId === t.id ? (
+                <input
+                  autoFocus
+                  value={editingTitle}
+                  onChange={(e) => setEditingTitle(e.target.value)}
+                  onClick={(e) => e.stopPropagation()}
+                  onDoubleClick={(e) => e.stopPropagation()}
+                  onKeyDown={(e) => {
+                    e.stopPropagation();
+                    if (e.key === 'Enter') commitTabRename(t.id);
+                    else if (e.key === 'Escape') {
+                      renameCancelledRef.current = true;
+                      (e.target as HTMLInputElement).blur();
+                    }
+                  }}
+                  onBlur={() => commitTabRename(t.id)}
+                  onFocus={(e) => e.target.select()}
+                  className="min-w-0 flex-1 bg-transparent outline-none border-b border-cyan-300/70 text-white"
+                  aria-label="Rename tab"
+                />
+              ) : (
+                <span
+                  className="truncate font-medium"
+                  title="Double-click to rename"
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    setEditingTabId(t.id);
+                    setEditingTitle(t.title);
+                  }}
+                >
+                  {t.title}
+                </span>
+              )}
               {t.panes.length > 1 &&
                 (maximizedPaneId && t.id === activeTabId ? (
                   <button
@@ -844,6 +893,7 @@ export function WorkspaceHeader({
             onEqualizeActiveTab={equalizeActiveTab}
             onOpenSavePresetModal={(defaultName) => {
               setPresetNameInput(defaultName);
+              setPresetTabNameInput('');
               setShowSavePresetModal(true);
             }}
             onApplyLayoutPreset={applyLayoutPreset}
