@@ -23,7 +23,10 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.Insets
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -364,6 +367,34 @@ class MainActivity : TauriActivity() {
     webView.isVerticalScrollBarEnabled = false
     webView.isHorizontalScrollBarEnabled = false
     webView.overScrollMode = View.OVER_SCROLL_NEVER
+
+    // Edge-to-edge (#64): reserve real space for the system bars natively.
+    // The layout also pads via CSS env(safe-area-inset-*), but on some
+    // devices/OEMs the WebView reports a zero (or gesture-sized) bottom inset
+    // while the three-button navigation bar is drawn over the app, leaving the
+    // bottom chrome underneath it and untappable. Padding the WebView's parent
+    // with the actual bar insets guarantees clearance everywhere. The bar
+    // types are then zeroed for children so CSS env() doesn't double-count;
+    // IME insets pass through untouched so keyboard resizing is unaffected.
+    // Posted because the parent container may not be attached yet here.
+    webView.post {
+      try {
+        val parent = webView.parent as? View
+        if (parent != null) {
+          ViewCompat.setOnApplyWindowInsetsListener(parent) { view, insets ->
+            val bars = insets.getInsets(
+              WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            WindowInsetsCompat.Builder(insets)
+              .setInsets(WindowInsetsCompat.Type.systemBars(), Insets.NONE)
+              .setInsets(WindowInsetsCompat.Type.displayCutout(), Insets.NONE)
+              .build()
+          }
+          ViewCompat.requestApplyInsets(parent)
+        }
+      } catch (_: Exception) {}
+    }
   }
 
   private fun recoverFromRendererGone(webView: WebView, didCrash: Boolean): Boolean {
