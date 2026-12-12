@@ -381,7 +381,7 @@ export function ShortcutsSettingsTab({
               <div key={item.label} className="flex items-center justify-between gap-4 px-4 py-2.5">
                 <div className="min-w-0">
                   <div className="text-xs font-medium text-white">{item.label}</div>
-                  <div className="text-[11px] text-slate-400 truncate">{item.description}</div>
+                  <div className="text-[11px] leading-snug text-slate-400">{item.description}</div>
                 </div>
                 <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
                   {item.keys.map((k) => (

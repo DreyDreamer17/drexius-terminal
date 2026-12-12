@@ -8,6 +8,7 @@ import {
   applyShortcutOverride,
   bindingMatches,
   findShortcutConflict,
+  findShortcutOwner,
   isShortcutUnbound,
   loadShortcuts,
   loadUiPreferences,
@@ -106,6 +107,37 @@ test('unbound shortcuts never register as a conflict', () => {
   assert.ok(isShortcutUnbound(withUnbound.save_layout_preset));
   // Ctrl+Shift+S now belongs to nobody, so assigning it raises no clash.
   assert.equal(findShortcutConflict(withUnbound, 'split_vertical', 'Ctrl+Shift+S'), null);
+});
+
+test('findShortcutOwner reports who holds a combo, so built-ins can yield to a rebind', () => {
+  // Defaults: Ctrl+T (== Cmd+T once normalized) belongs to new_terminal.
+  assert.equal(findShortcutOwner(DEFAULT_SHORTCUTS, 'Ctrl+T'), 'new_terminal');
+  assert.equal(findShortcutOwner(DEFAULT_SHORTCUTS, 'Cmd+T'), 'new_terminal');
+  assert.equal(findShortcutOwner(DEFAULT_SHORTCUTS, 'Ctrl+K'), 'open_quick');
+  assert.equal(findShortcutOwner(DEFAULT_SHORTCUTS, 'Ctrl+Alt+Shift+Y'), null);
+  // After the recorder override moves Cmd+T onto Quick Connect, ownership flips
+  // and new_terminal is unbound — the signal for the built-in Cmd+T alternate to yield.
+  const rebound = applyShortcutOverride(DEFAULT_SHORTCUTS, 'open_quick', 'Cmd+T').shortcuts;
+  assert.equal(findShortcutOwner(rebound, 'Cmd+T'), 'open_quick');
+  assert.equal(findShortcutOwner(rebound, 'Ctrl+T'), 'open_quick');
+  assert.ok(isShortcutUnbound(rebound.new_terminal));
+  // Unbinding the owner again leaves the combo unowned.
+  const released = { ...rebound, open_quick: { ...rebound.open_quick, keys: UNBOUND_SHORTCUT } };
+  assert.equal(findShortcutOwner(released, 'Cmd+T'), null);
+});
+
+test('rebinding Cmd+T to Quick Connect leaves the Ctrl+Shift+T alternate working', () => {
+  // Regression: the override unbinds new_terminal, which used to also kill the
+  // Ctrl+Shift+T alternate (it was gated on new_terminal being bound) and left
+  // Duplicate unreachable — its recorder row then refused Ctrl+Shift+T as reserved.
+  const rebound = applyShortcutOverride(DEFAULT_SHORTCUTS, 'open_quick', 'Cmd+T').shortcuts;
+  assert.ok(isShortcutUnbound(rebound.new_terminal));
+  assert.equal(rebound.duplicate_tab.keys, 'Ctrl+Shift+T');
+  assert.equal(findShortcutOwner(rebound, 'Ctrl+Shift+T'), 'duplicate_tab');
+  const ctrlShiftT = keyEvent({ key: 'T', code: 'KeyT', ctrlKey: true, shiftKey: true });
+  const cmdShiftT = keyEvent({ key: 'T', code: 'KeyT', metaKey: true, shiftKey: true });
+  assert.equal(bindingMatches(ctrlShiftT, rebound.duplicate_tab, 'Ctrl+Shift+T'), true);
+  assert.equal(bindingMatches(cmdShiftT, rebound.duplicate_tab, 'Ctrl+Shift+T'), true);
 });
 
 test('override moves the combination onto the target and unbinds the displaced shortcut', () => {
@@ -239,8 +271,13 @@ test('Cmd+T and Cmd+W tab shortcuts match and respect reserved built-ins', () =>
   const macCmdT = keyEvent({ key: 't', code: 'KeyT', metaKey: true });
   assert.equal(bindingMatches(macCmdT, DEFAULT_SHORTCUTS.new_terminal, 'Ctrl+T'), true);
 
-  // Ctrl+Shift+T is reserved as the built-in alternate for Duplicate / new tab
-  assert.match(findShortcutConflict(DEFAULT_SHORTCUTS, 'toggle_zen', 'Ctrl+Shift+T'), /Duplicate \/ new tab \(alternate\)/);
+  // Ctrl+Shift+T belongs to the rebindable duplicate_tab alternate (not a built-in),
+  // so it conflicts by that action's label rather than by built-in reservation.
+  assert.equal(DEFAULT_SHORTCUTS.duplicate_tab.keys, 'Ctrl+Shift+T');
+  assert.equal(
+    findShortcutConflict(DEFAULT_SHORTCUTS, 'toggle_zen', 'Ctrl+Shift+T'),
+    'Duplicate / New Terminal Tab (Alternate)',
+  );
 
   // Open tab switching shortcuts are present, rebindable, and support Ctrl+Tab / Shift+Tab / ISO_Left_Tab / PageUp / PageDown
   assert.equal(DEFAULT_SHORTCUTS.next_tab.keys, 'Ctrl+Tab');

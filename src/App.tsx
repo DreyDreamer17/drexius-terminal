@@ -73,6 +73,7 @@ import {
   saveUiPreferences,
   loadShortcuts,
   saveShortcuts,
+  findShortcutOwner,
   DEFAULT_TERMINAL_FONT_SIZE,
   type UiPreferences,
   type ShortcutBinding,
@@ -1932,10 +1933,27 @@ export default function App() {
       if (action === 'close-tab') {
         closeActivePaneOrTab();
       } else if (action === 'new-tab') {
-        void duplicateOrNewTab();
+        // The native menu consumes Cmd+T before the webview can see it. If the user
+        // rebound that combo to another action (e.g. Quick Connect), replay it as a
+        // keydown so the workspace shortcut dispatch runs their binding; the built-in
+        // duplicate/new-tab path in useWorkspaceShortcuts yields in that case.
+        const owner = findShortcutOwner(shortcuts, 'Cmd+T');
+        if (owner && owner !== 'new_terminal') {
+          window.dispatchEvent(
+            new KeyboardEvent('keydown', {
+              key: 't',
+              code: 'KeyT',
+              metaKey: true,
+              bubbles: true,
+              cancelable: true,
+            })
+          );
+        } else {
+          void duplicateOrNewTab();
+        }
       }
     });
-  }, [showSettings, closeActivePaneOrTab, duplicateOrNewTab]);
+  }, [showSettings, closeActivePaneOrTab, duplicateOrNewTab, shortcuts]);
 
   const openSftpTab = useCallback((hostId?: string) => {
     setMobilePage('sftp');

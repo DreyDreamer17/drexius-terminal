@@ -418,7 +418,14 @@ export const DEFAULT_SHORTCUTS: Record<string, ShortcutBinding> = {
     label: 'Duplicate / New Terminal Tab',
     category: 'Workspace',
     keys: 'Ctrl+T',
-    description: 'Duplicate the active terminal tab (same host & directory) or open a new local shell (also Cmd+T / Ctrl+Shift+T)',
+    description: 'Duplicate the active terminal tab (same host & directory) or open a new local shell (also Cmd+T on macOS)',
+  },
+  duplicate_tab: {
+    id: 'duplicate_tab',
+    label: 'Duplicate / New Terminal Tab (Alternate)',
+    category: 'Workspace',
+    keys: 'Ctrl+Shift+T',
+    description: 'Duplicate the active terminal tab (or open a local shell) even while a terminal has focus',
   },
   open_sftp: {
     id: 'open_sftp',
@@ -595,18 +602,14 @@ export const BUILTIN_SHORTCUTS: BuiltinShortcut[] = [
   {
     label: 'Docker manager',
     description: 'Open the container manager for the focused host',
-    keys: ['Ctrl+Shift+U', 'Ctrl+Alt+D'],
+    keys: ['Ctrl+Shift+U', 'Ctrl+Alt+D', 'Cmd+Alt+D (macOS)'],
+    reserved: ['Ctrl+Shift+U', 'Ctrl+Alt+D'],
   },
   {
     label: 'Quick connect (alternate)',
     description: 'Same as Quick Switch, and works while a terminal has focus',
-    keys: ['Ctrl+Shift+K'],
-  },
-  {
-    label: 'Duplicate / new tab (alternate)',
-    description: 'Duplicate the active terminal tab (or open a local shell) even while a terminal has focus',
-    keys: ['Ctrl+Shift+T', 'Cmd+T (macOS)'],
-    reserved: ['Ctrl+Shift+T'],
+    keys: ['Ctrl+Shift+K', 'Cmd+Shift+K (macOS)'],
+    reserved: ['Ctrl+Shift+K'],
   },
   {
     label: 'Close pane / tab (macOS)',
@@ -659,6 +662,20 @@ export function findShortcutConflict(
   }
   for (const [reserved, label] of Object.entries(RESERVED_SHORTCUTS)) {
     if (normalizeCombo(reserved) === wanted) return `${label} (built-in)`;
+  }
+  return null;
+}
+
+/** Id of the rebindable binding currently holding `combo` (normalized), or null.
+ *  Used for precedence: an explicit user binding beats the macOS Cmd+T menu
+ *  alternate (e.g. Cmd+T rebound away from Duplicate/New Tab). Unbound entries never own. */
+export function findShortcutOwner(
+  shortcuts: Record<string, ShortcutBinding>,
+  combo: string,
+): string | null {
+  const wanted = normalizeCombo(combo);
+  for (const [id, binding] of Object.entries(shortcuts)) {
+    if (binding.keys && normalizeCombo(binding.keys) === wanted) return id;
   }
   return null;
 }

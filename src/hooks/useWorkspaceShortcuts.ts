@@ -5,6 +5,7 @@ import { registry } from '../lib/sessions';
 import {
   bindingMatches,
   DEFAULT_TERMINAL_FONT_SIZE,
+  findShortcutOwner,
   isShortcutUnbound,
   matchesShortcut,
   normalizeCombo,
@@ -369,15 +370,25 @@ export function useWorkspaceShortcuts({
       }
 
       // ── Duplicate Active Tab / New Terminal (Cmd+T, Ctrl+T outside terminal, Ctrl+Shift+T) ──
+      // macOS plain Cmd+T duplicates/new-tabs below (and via the native menu), but
+      // yields when the user has rebound that combo to another action (e.g. Quick
+      // Connect): an explicit binding wins. Meta combos never reach the shell (TerminalPane bubbles them
+      // to this handler), so the rebound action may also fire while a terminal is
+      // focused — unlike plain Ctrl combos, which stay with the shell (see above).
+      const isMetaPlainT =
+        e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && (e.key.toLowerCase() === 't' || e.code === 'KeyT');
+      const cmdTOwner = isMetaPlainT ? findShortcutOwner(shortcuts, 'Cmd+T') : null;
+      const cmdTReboundElsewhere = cmdTOwner !== null && cmdTOwner !== 'new_terminal';
       const isPlainCtrlT =
         e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey && (e.key.toLowerCase() === 't' || e.code === 'KeyT');
-      const isShiftNewTab =
-        !isShortcutUnbound(shortcuts.new_terminal) &&
-        e.shiftKey &&
-        (e.ctrlKey || e.metaKey) &&
-        !e.altKey &&
-        (e.key.toLowerCase() === 't' || e.code === 'KeyT');
-      if (bindingMatches(e, shortcuts.new_terminal, 'Ctrl+T') || isShiftNewTab) {
+      // The Ctrl+Shift+T alternate is its own rebindable action (duplicate_tab), so
+      // rebinding/unbinding new_terminal (e.g. Cmd+T taken by Quick Connect) never
+      // strands Duplicate without a working shortcut.
+      if (
+        !cmdTReboundElsewhere &&
+        (bindingMatches(e, shortcuts.new_terminal, 'Ctrl+T') ||
+          bindingMatches(e, shortcuts.duplicate_tab, 'Ctrl+Shift+T'))
+      ) {
         if (!inTerminal || !isPlainCtrlT) {
           e.preventDefault();
           e.stopPropagation();
@@ -391,7 +402,7 @@ export function useWorkspaceShortcuts({
         bindingMatches(e, shortcuts.open_quick, 'Ctrl+K') ||
         (e.shiftKey && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k')
       ) {
-        if (!inTerminal || e.shiftKey) {
+        if (!inTerminal || e.shiftKey || isMetaPlainT) {
           e.preventDefault();
           e.stopPropagation();
           toggleQuick();
