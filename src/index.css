@@ -655,6 +655,11 @@ button:focus-visible, select:focus-visible, [tabindex]:focus-visible { outline: 
   }
   .nx-terminal-accessory::-webkit-scrollbar { display: none; }
   .nx-terminal-accessory { -ms-overflow-style: none; scrollbar-width: none; }
+  /* Touch has no hover: row actions revealed only via group-hover (snippets,
+     keychain, logs, tunnels, command search, ...) must stay visible on mobile —
+     otherwise they're invisible yet still receive taps (e.g. snippet Run). */
+  [class*="group-hover:opacity-100"] { opacity: 1; }
+  .nx-snippet-actions button { display: grid; place-items: center; min-width: 40px; min-height: 40px; }
   .nx-terminal-key {
     display: inline-flex;
     align-items: center;

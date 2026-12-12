@@ -3008,6 +3008,7 @@ export default function App() {
                 setPanel(null);
                 setShowDeployModal(true);
               }}
+              onClose={() => setPanel(null)}
               toast={toast}
             />
           </aside>

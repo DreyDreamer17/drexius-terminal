@@ -27,6 +27,8 @@ interface Props {
   onSave: (s: Snippet) => void;
   onDelete: (id: string) => void;
   onOpenDeploy?: () => void;
+  /** Shows a close (✕) button in the non-drawer header. Drawer mode closes via drawer.onClose. */
+  onClose?: () => void;
   toast: (m: string) => void;
   /** Phone drawer: the header is drawn in the modal language (badge, uppercase title, close). */
   drawer?: { accent: string; onClose: () => void };
@@ -65,6 +67,7 @@ export function SnippetsPanel({
   onSave,
   onDelete,
   onOpenDeploy,
+  onClose,
   toast,
   drawer,
 }: Props) {
@@ -255,6 +258,17 @@ export function SnippetsPanel({
             >
               <Plus className="h-4 w-4" />
             </button>
+            {onClose && (
+              <button
+                type="button"
+                onClick={onClose}
+                title="Close snippets panel"
+                aria-label="Close snippets panel"
+                className="grid h-7 w-7 place-items-center rounded-lg text-slate-400 hover:bg-white/10 hover:text-white transition"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -428,7 +442,7 @@ export function SnippetsPanel({
                         {risk.level}
                       </span>
                     )}
-                    <div className="ml-auto flex items-center gap-0.5 opacity-0 transition group-hover:opacity-100">
+                    <div className="nx-snippet-actions ml-auto flex items-center gap-0.5 opacity-0 transition group-hover:opacity-100">
                       <button
                         title="Run in active pane"
                         onClick={() => start(s, false)}
