@@ -9,6 +9,17 @@ import {
   deduplicateMobileInput,
   getWrappedRowsAbove,
   SmartTerminalWriter,
+  SELECTION_HANDLE_SIZE,
+  SELECTION_KNOB_SIZE,
+  computeSelectionHandleLayout,
+  TUI_WHEEL_MAX_BACKLOG,
+  TUI_MAX_COAST_VELOCITY,
+  computeTuiWheelStepPx,
+  smoothTouchVelocity,
+  accumulateTuiWheelRemainder,
+  resolveTouchCoastVelocity,
+  decayTouchVelocity,
+  findSelectionWordBounds,
 } from '../src/lib/mobileTerminal.ts';
 import { detectPortsInLine, PortStreamDetector } from '../src/lib/portDetector.ts';
 
@@ -602,6 +613,153 @@ test('mobile IME deduplication prevents number/symbol + letter token duplication
   assert.equal(
     simulateSequence(['5', '6', '7', '\x7f', '56y']).output,
     '567\x7f56y'.replace('567\x7f56y', '567\x7fy'),
+  );
+});
+
+test('computeSelectionHandleLayout keeps full 44x44 touch target and teardrop inside bounds at every screen edge', () => {
+  const W = 390;
+  const H = 640;
+  const assertFullyInside = (layout) => {
+    assert.ok(layout.boxLeft >= 0 && layout.boxLeft + SELECTION_HANDLE_SIZE <= W, JSON.stringify(layout));
+    assert.ok(layout.boxTop >= 0 && layout.boxTop + SELECTION_HANDLE_SIZE <= H, JSON.stringify(layout));
+    const knobAbsLeft = layout.boxLeft + layout.knobLeft;
+    const knobAbsTop = layout.boxTop + layout.knobTop;
+    assert.ok(knobAbsLeft >= 0 && knobAbsLeft + SELECTION_KNOB_SIZE <= W, JSON.stringify(layout));
+    assert.ok(knobAbsTop >= 0 && knobAbsTop + SELECTION_KNOB_SIZE <= H, JSON.stringify(layout));
+  };
+
+  // 1. Mid-screen normal start & end handles retain classic positioning
+  const midStart = computeSelectionHandleLayout({ which: 'start', anchorX: 120, rowTop: 18, rowBottom: 36, hostWidth: W, hostHeight: H });
+  assertFullyInside(midStart);
+  assert.equal(midStart.flippedX, false);
+  assert.equal(midStart.flippedY, false);
+  assert.equal(midStart.boxLeft, 76);
+  assert.equal(midStart.knobLeft, 28);
+  assert.equal(midStart.borderRadius, '50% 0 50% 50%');
+
+  const midEnd = computeSelectionHandleLayout({ which: 'end', anchorX: 180, rowTop: 18, rowBottom: 36, hostWidth: W, hostHeight: H });
+  assertFullyInside(midEnd);
+  assert.equal(midEnd.flippedX, false);
+  assert.equal(midEnd.flippedY, false);
+  assert.equal(midEnd.boxLeft, 180);
+  assert.equal(midEnd.knobLeft, 0);
+  assert.equal(midEnd.borderRadius, '0 50% 50% 50%');
+
+  // 2. Right edge (selection dragged to last column): end handle flips inward instead of clipping off-screen
+  const rightEnd = computeSelectionHandleLayout({ which: 'end', anchorX: W, rowTop: 100, rowBottom: 118, hostWidth: W, hostHeight: H });
+  assertFullyInside(rightEnd);
+  assert.equal(rightEnd.flippedX, true);
+  assert.equal(rightEnd.boxLeft, W - SELECTION_HANDLE_SIZE);
+  assert.equal(rightEnd.boxLeft + rightEnd.knobLeft + SELECTION_KNOB_SIZE, W);
+  assert.equal(rightEnd.borderRadius, '50% 0 50% 50%');
+
+  // Near right edge (24px remaining): knob fits without flipping, 44px hit-box clamps inward cleanly
+  const nearRightEnd = computeSelectionHandleLayout({ which: 'end', anchorX: W - 24, rowTop: 100, rowBottom: 118, hostWidth: W, hostHeight: H });
+  assertFullyInside(nearRightEnd);
+  assert.equal(nearRightEnd.flippedX, false);
+  assert.equal(nearRightEnd.boxLeft, W - SELECTION_HANDLE_SIZE);
+  assert.equal(nearRightEnd.boxLeft + nearRightEnd.knobLeft, W - 24);
+
+  // 3. Left edge (selection dragged to column 0): start handle flips inward instead of clipping at -44px
+  const leftStart = computeSelectionHandleLayout({ which: 'start', anchorX: 0, rowTop: 100, rowBottom: 118, hostWidth: W, hostHeight: H });
+  assertFullyInside(leftStart);
+  assert.equal(leftStart.flippedX, true);
+  assert.equal(leftStart.boxLeft, 0);
+  assert.equal(leftStart.knobLeft, 0);
+  assert.equal(leftStart.borderRadius, '0 50% 50% 50%');
+
+  // 4. Bottom row: handle flips above the row so it is never clipped behind the session bar
+  const bottomRight = computeSelectionHandleLayout({ which: 'end', anchorX: W, rowTop: H - 18, rowBottom: H, hostWidth: W, hostHeight: H });
+  assertFullyInside(bottomRight);
+  assert.equal(bottomRight.flippedX, true);
+  assert.equal(bottomRight.flippedY, true);
+  assert.equal(bottomRight.boxTop + bottomRight.knobTop + SELECTION_KNOB_SIZE, H - 18);
+  assert.equal(bottomRight.borderRadius, '50% 50% 0 50%');
+
+  const bottomLeft = computeSelectionHandleLayout({ which: 'start', anchorX: 0, rowTop: H - 18, rowBottom: H, hostWidth: W, hostHeight: H });
+  assertFullyInside(bottomLeft);
+  assert.equal(bottomLeft.flippedX, true);
+  assert.equal(bottomLeft.flippedY, true);
+  assert.equal(bottomLeft.borderRadius, '50% 50% 50% 0');
+});
+
+test('TUI touch scroll physics dampens velocity spikes, caps backlog, and decays cleanly without overshoot', () => {
+  // 1. TUI wheel step scales ~2.2x row height with a 32px floor so 3-line TUI wheel ticks are not jumpy
+  assert.equal(computeTuiWheelStepPx(10), 32);
+  assert.ok(Math.abs(computeTuiWheelStepPx(18) - 39.6) < 0.01);
+
+  // 2. Velocity EMA dampens a noisy release spike and resets immediately on direction reversal
+  let v = 0;
+  v = smoothTouchVelocity(v, 16, 16); // steady 1.0 px/ms -> 0.7
+  v = smoothTouchVelocity(v, 16, 16); // -> 0.82
+  const spiked = smoothTouchVelocity(v, 48, 8); // sudden 6.0 px/ms jitter spike -> dampened well below 6.0
+  assert.ok(spiked < 3.0 && spiked > v, `expected dampened spike, got ${spiked}`);
+  const reversed = smoothTouchVelocity(spiked, -16, 16);
+  assert.ok(reversed < 0 && Math.abs(reversed) < 1.0, `expected immediate reversal, got ${reversed}`);
+
+  // 3. Backlog accumulation caps fast flick bursts and resets immediately when reversing direction
+  const stepPx = computeTuiWheelStepPx(17);
+  let rem = accumulateTuiWheelRemainder(0, 600, stepPx);
+  assert.equal(rem, TUI_WHEEL_MAX_BACKLOG);
+  rem = accumulateTuiWheelRemainder(rem, -stepPx, stepPx);
+  assert.equal(rem, -1);
+
+  // 4. Slow drags and paused lifts never launch coasting; fast flicks clamp at TUI max velocity
+  assert.equal(resolveTouchCoastVelocity(0.15, true, 10), 0);
+  assert.equal(resolveTouchCoastVelocity(1.5, true, 95), 0);
+  assert.equal(resolveTouchCoastVelocity(5.0, true, 10), TUI_MAX_COAST_VELOCITY);
+  assert.equal(resolveTouchCoastVelocity(-5.0, true, 10), -TUI_MAX_COAST_VELOCITY);
+
+  // 5. TUI inertia decays faster than normal shell scrollback so remote TUIs stop crisply
+  const normalAfter100 = decayTouchVelocity(1.0, 100, false);
+  const tuiAfter100 = decayTouchVelocity(1.0, 100, true);
+  assert.ok(tuiAfter100 < normalAfter100 && tuiAfter100 > 0.35);
+});
+
+test('findSelectionWordBounds excludes TUI box borders, snaps 1-cell misses, and leaves blank space null', () => {
+  const fromLine = (text) => ({
+    cols: text.length,
+    get: (c) => text[c] ?? '',
+  });
+
+  // 1. Word framed by TUI box-drawing borders excludes the borders
+  const tuiRow = fromLine('│hello_world│   ');
+  assert.deepEqual(findSelectionWordBounds(tuiRow.get, tuiRow.cols, 4), { left: 1, right: 11 });
+
+  // 2. 1-cell thumb miss onto the border or space right beside a word snaps cleanly to the word
+  assert.deepEqual(findSelectionWordBounds(tuiRow.get, tuiRow.cols, 0), { left: 1, right: 11 });
+  assert.deepEqual(findSelectionWordBounds(tuiRow.get, tuiRow.cols, 12), { left: 1, right: 11 });
+
+  // 3. Genuine blank space (>= 2 cells from any word) returns null so the Paste menu opens
+  assert.equal(findSelectionWordBounds(tuiRow.get, tuiRow.cols, 14), null);
+  const blank = fromLine('                ');
+  assert.equal(findSelectionWordBounds(blank.get, blank.cols, 8), null);
+
+  // 4. Unwritten trailing empty cells (chars === "", width === 1) are NOT included in the word
+  const endOfLineChars = ['h', 'e', 'l', 'l', 'o', '', '', ''];
+  const endOfLineWidths = [1, 1, 1, 1, 1, 1, 1, 1];
+  assert.deepEqual(
+    findSelectionWordBounds(
+      (c) => endOfLineChars[c] ?? '',
+      endOfLineChars.length,
+      2,
+      (c) => endOfLineWidths[c] ?? 1,
+    ),
+    { left: 0, right: 4 },
+  );
+
+  // 5. Wide double-width cells (empty trailing cell with width === 0) stay part of the word,
+  //    while unwritten empty cells after them (width === 1) do not.
+  const wideCells = [' ', '世', '', '界', '', '', ''];
+  const wideWidths = [1, 2, 0, 2, 0, 1, 1];
+  assert.deepEqual(
+    findSelectionWordBounds(
+      (c) => wideCells[c] ?? '',
+      wideCells.length,
+      2,
+      (c) => wideWidths[c] ?? 1,
+    ),
+    { left: 1, right: 4 },
   );
 });
 

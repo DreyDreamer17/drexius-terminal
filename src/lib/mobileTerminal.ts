@@ -298,6 +298,244 @@ export function clampTerminalFontSize(size: number): number {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Mobile Selection Handle Layout (Edge Clamping & Flipping)
+// ─────────────────────────────────────────────────────────────────────────────
+
+export const SELECTION_HANDLE_SIZE = 44;
+export const SELECTION_KNOB_SIZE = 16;
+export const SELECTION_KNOB_OFFSET = 4;
+
+export interface SelectionHandleLayout {
+  /** Left/top of the 44x44 touch hit-box in host coordinates (clamped fully inside the terminal container). */
+  boxLeft: number;
+  boxTop: number;
+  /** Left/top of the 16x16 visual teardrop inside the 44x44 hit-box. */
+  knobLeft: number;
+  knobTop: number;
+  /** True when the teardrop flipped horizontally inward so it is not clipped at the left/right screen edge. */
+  flippedX: boolean;
+  /** True when the handle flipped above the selected row so it is not clipped at the bottom edge. */
+  flippedY: boolean;
+  /** Original selection boundary coordinates (used for centering the floating action bubble). */
+  anchorX: number;
+  anchorY: number;
+  /** Center of the visible 16x16 knob in host coordinates (used for nearest-handle disambiguation). */
+  knobCenterX: number;
+  knobCenterY: number;
+  /** CSS border-radius pointing the teardrop tip at the selection corner. */
+  borderRadius: string;
+}
+
+/**
+ * Computes the on-screen hit-box and visual teardrop geometry for a mobile selection
+ * handle (`start` or `end`) so the full 44x44px touch target and 16x16px knob stay
+ * completely inside `[0, hostWidth] x [0, hostHeight]` — never clipped or stuck at
+ * column 0, column `cols - 1`, or the bottom row.
+ */
+export function computeSelectionHandleLayout(params: {
+  which: 'start' | 'end';
+  anchorX: number;
+  rowTop: number;
+  rowBottom: number;
+  hostWidth: number;
+  hostHeight: number;
+}): SelectionHandleLayout {
+  const { which, anchorX, rowTop, rowBottom, hostWidth, hostHeight } = params;
+  const maxBoxLeft = Math.max(0, hostWidth - SELECTION_HANDLE_SIZE);
+  const maxKnobLeft = SELECTION_HANDLE_SIZE - SELECTION_KNOB_SIZE;
+
+  const flippedX =
+    which === 'start'
+      ? anchorX < SELECTION_KNOB_SIZE
+      : anchorX > hostWidth - SELECTION_KNOB_SIZE;
+
+  const idealBoxLeft =
+    which === 'start'
+      ? (flippedX ? anchorX : anchorX - SELECTION_HANDLE_SIZE)
+      : (flippedX ? anchorX - SELECTION_HANDLE_SIZE : anchorX);
+  const boxLeft = Math.max(0, Math.min(maxBoxLeft, idealBoxLeft));
+
+  const idealKnobLeft =
+    (which === 'start' && !flippedX) || (which === 'end' && flippedX)
+      ? anchorX - SELECTION_KNOB_SIZE - boxLeft
+      : anchorX - boxLeft;
+  const knobLeft = Math.max(0, Math.min(maxKnobLeft, idealKnobLeft));
+
+  const maxBoxTop = Math.max(0, hostHeight - SELECTION_HANDLE_SIZE);
+  const maxKnobTop = SELECTION_HANDLE_SIZE - SELECTION_KNOB_SIZE;
+  const flippedY = rowBottom + SELECTION_KNOB_SIZE > hostHeight && rowTop >= SELECTION_KNOB_SIZE;
+
+  let boxTop: number;
+  let knobTop: number;
+  if (!flippedY) {
+    boxTop = Math.max(0, Math.min(maxBoxTop, rowBottom - SELECTION_KNOB_OFFSET));
+    knobTop = Math.max(0, Math.min(maxKnobTop, rowBottom - boxTop));
+  } else {
+    boxTop = Math.max(0, Math.min(maxBoxTop, rowTop - SELECTION_HANDLE_SIZE + SELECTION_KNOB_OFFSET));
+    knobTop = Math.max(0, Math.min(maxKnobTop, rowTop - SELECTION_KNOB_SIZE - boxTop));
+  }
+
+  const pointsRight = (which === 'start' && !flippedX) || (which === 'end' && flippedX);
+  const borderRadius = flippedY
+    ? (pointsRight ? '50% 50% 0 50%' : '50% 50% 50% 0')
+    : (pointsRight ? '50% 0 50% 50%' : '0 50% 50% 50%');
+
+  return {
+    boxLeft,
+    boxTop,
+    knobLeft,
+    knobTop,
+    flippedX,
+    flippedY,
+    anchorX,
+    anchorY: rowBottom,
+    knobCenterX: boxLeft + knobLeft + SELECTION_KNOB_SIZE / 2,
+    knobCenterY: boxTop + knobTop + SELECTION_KNOB_SIZE / 2,
+    borderRadius,
+  };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Mobile Touch Scroll Physics (Smooth Frame-Paced TUI Wheel + Inertia)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** Mouse-tracking TUIs typically scroll 3–5 lines per wheel event; scaling each tick
+ *  to ~2.2 terminal rows keeps dragging responsive without 3–5x jumpy amplification. */
+export const TUI_WHEEL_ROW_MULTIPLIER = 2.2;
+export const TUI_WHEEL_MIN_STEP_PX = 32;
+/** Minimum gap between emitted TUI wheel ticks (~45 ticks/sec max) so SSH/TUIs render
+ *  smooth intermediate frames instead of bursting 5 wheel ticks into one big jump. */
+export const TUI_WHEEL_MIN_INTERVAL_MS = 22;
+/** Cap queued fractional TUI wheel ticks so fast flicks stay responsive without trailing lag. */
+export const TUI_WHEEL_MAX_BACKLOG = 3.5;
+/** Non-mouse alternate buffers (less, man) emit Up/Down arrow keys; slightly calmer than 1:1. */
+export const ALT_KEY_ROW_MULTIPLIER = 1.4;
+/** Decaying inertia time constants (shorter & crisper in TUIs to prevent overshoot). */
+export const NORMAL_INERTIA_TAU_MS = 180;
+export const TUI_INERTIA_TAU_MS = 115;
+/** Maximum launch velocity (px/ms) for inertia coasting. */
+export const NORMAL_MAX_COAST_VELOCITY = 4.0;
+export const TUI_MAX_COAST_VELOCITY = 1.8;
+/** Minimum finger velocity (px/ms) required to start coasting after lift. */
+export const NORMAL_COAST_MIN_VELOCITY = 0.08;
+export const TUI_COAST_MIN_VELOCITY = 0.22;
+
+/** Returns CSS pixels of vertical finger drag required to emit one TUI mouse-wheel tick. */
+export function computeTuiWheelStepPx(rowHeightPx: number): number {
+  const safeRow = Number.isFinite(rowHeightPx) && rowHeightPx > 0 ? rowHeightPx : 16;
+  return Math.max(TUI_WHEEL_MIN_STEP_PX, safeRow * TUI_WHEEL_ROW_MULTIPLIER);
+}
+
+/**
+ * Exponentially smooths touch scroll velocity (px/ms) to prevent noisy single-frame
+ * touch-release jitter spikes from launching wild inertia bursts, while resetting
+ * immediately on direction reversal.
+ */
+export function smoothTouchVelocity(
+  prevVelocity: number,
+  deltaPx: number,
+  dtMs: number,
+): number {
+  if (!Number.isFinite(deltaPx) || deltaPx === 0) return prevVelocity;
+  const clampedDt = Math.max(8, Number.isFinite(dtMs) ? dtMs : 16);
+  const instant = deltaPx / clampedDt;
+  if (prevVelocity === 0 || (prevVelocity > 0) !== (instant > 0)) {
+    return instant * 0.7;
+  }
+  return prevVelocity * 0.6 + instant * 0.4;
+}
+
+/** Clamps queued TUI wheel backlog while preserving direction and resetting on reversal. */
+export function accumulateTuiWheelRemainder(
+  prevRemainder: number,
+  deltaPx: number,
+  stepPx: number,
+): number {
+  if (!Number.isFinite(deltaPx) || deltaPx === 0 || !Number.isFinite(stepPx) || stepPx <= 0) {
+    return prevRemainder;
+  }
+  const base = prevRemainder !== 0 && (prevRemainder > 0) !== (deltaPx > 0) ? 0 : prevRemainder;
+  const next = base + deltaPx / stepPx;
+  return Math.max(-TUI_WHEEL_MAX_BACKLOG, Math.min(TUI_WHEEL_MAX_BACKLOG, next));
+}
+
+/** Returns clamped initial coast velocity if the swipe exceeds the release deadband, else 0. */
+export function resolveTouchCoastVelocity(
+  velocity: number,
+  isTui: boolean,
+  idleMsSinceLastMove: number,
+): number {
+  if (!Number.isFinite(velocity) || idleMsSinceLastMove > 80) return 0;
+  const minVel = isTui ? TUI_COAST_MIN_VELOCITY : NORMAL_COAST_MIN_VELOCITY;
+  if (Math.abs(velocity) < minVel) return 0;
+  const maxVel = isTui ? TUI_MAX_COAST_VELOCITY : NORMAL_MAX_COAST_VELOCITY;
+  return Math.max(-maxVel, Math.min(maxVel, velocity));
+}
+
+/** Applies exponential decay over `dtMs` for one coast frame. */
+export function decayTouchVelocity(velocity: number, dtMs: number, isTui: boolean): number {
+  const tau = isTui ? TUI_INERTIA_TAU_MS : NORMAL_INERTIA_TAU_MS;
+  return velocity * Math.exp(-Math.max(0, dtMs) / tau);
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Mobile TUI-Aware Word Selection Bounds
+// ─────────────────────────────────────────────────────────────────────────────
+
+const NON_WORD_CELL_RE = /^[\s│┃─━┌┐└┘╭╮╰╯├┤┬┴┼║═╔╗╚╝╠╣╦╩╬▏▎▍▌▋▊▉█░▒▓]+$/;
+
+/**
+ * Finds the `[left, right]` inclusive column range for a long-press at `col`.
+ *
+ * - Excludes whitespace and TUI box-drawing/border glyphs so selecting text next
+ *   to a TUI panel border never grabs the frame.
+ * - Forgives a 1-column thumb miss onto an adjacent separator cell by snapping to
+ *   the neighboring word, while genuine blank space (>= 2 cells from any word)
+ *   still returns `null` so the Paste / Select All menu opens.
+ */
+export function findSelectionWordBounds(
+  getCellChars: (col: number) => string,
+  cols: number,
+  col: number,
+  getCellWidth?: (col: number) => number,
+): { left: number; right: number } | null {
+  if (cols <= 0) return null;
+  const clamped = Math.max(0, Math.min(cols - 1, col));
+
+  const isWordCell = (c: number): boolean => {
+    if (c < 0 || c >= cols) return false;
+    const ch = getCellChars(c);
+    if (!ch) {
+      // Only the trailing half of a wide CJK / emoji glyph (width === 0) continues a word;
+      // unwritten empty cells after the last char on a line also return "" but have width === 1.
+      if (c > 0 && getCellWidth?.(c) === 0) {
+        const prev = getCellChars(c - 1);
+        return prev.length > 0 && !NON_WORD_CELL_RE.test(prev);
+      }
+      return false;
+    }
+    return !NON_WORD_CELL_RE.test(ch);
+  };
+
+  let seed = clamped;
+  if (!isWordCell(seed)) {
+    if (isWordCell(clamped - 1)) {
+      seed = clamped - 1;
+    } else if (isWordCell(clamped + 1)) {
+      seed = clamped + 1;
+    } else {
+      return null;
+    }
+  }
+
+  let left = seed;
+  let right = seed;
+  while (left > 0 && isWordCell(left - 1)) left--;
+  while (right < cols - 1 && isWordCell(right + 1)) right++;
+  return { left, right };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Smart Wrapped Line Progress Bar Rewind
 // ─────────────────────────────────────────────────────────────────────────────
 

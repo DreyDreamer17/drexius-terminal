@@ -683,14 +683,11 @@ button:focus-visible, select:focus-visible, [tabindex]:focus-visible { outline: 
   .nx-zoom-hud-unit { font: 500 11px/1 var(--font-sans); color: #94a3b8; }
   /* Native-style text selection: drag handles at the selection edges + floating action bubble. */
   .nx-sel-layer { position: absolute; inset: 0; z-index: 25; pointer-events: none; }
-  .nx-sel-handle { position: absolute; width: 44px; height: 44px; margin-top: -4px; pointer-events: auto; touch-action: none; }
-  .nx-sel-handle-start { transform: translateX(-100%); }
+  .nx-sel-handle { position: absolute; width: 44px; height: 44px; pointer-events: auto; touch-action: none; }
   .nx-sel-handle span {
-    position: absolute; top: 4px; width: 16px; height: 16px; background: var(--nx-accent);
+    position: absolute; width: 16px; height: 16px; background: var(--nx-accent);
     box-shadow: 0 2px 8px rgb(0 0 0 / .6), 0 0 0 2px color-mix(in srgb, var(--nx-accent) 35%, transparent);
   }
-  .nx-sel-handle-start span { right: 0; border-radius: 50% 0 50% 50%; }
-  .nx-sel-handle-end span { left: 0; border-radius: 0 50% 50% 50%; }
   .nx-sel-handle:active span { filter: brightness(1.15); }
   .nx-sel-bubble {
     position: absolute; display: flex; align-items: stretch; overflow: hidden; pointer-events: auto;
