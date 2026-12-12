@@ -9,7 +9,9 @@
 import { invoke, Channel } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { readText as tauriReadText, writeText as tauriWriteText } from '@tauri-apps/plugin-clipboard-manager';
+import { openUrl as tauriOpenUrl } from '@tauri-apps/plugin-opener';
 import { DemoShell, homeOf, vfs } from './demoShell';
+import { validateExternalUrl } from './externalUrl';
 import { commandHistoryStore, looksSensitiveCommand } from './commandHistory';
 import type {
   ActiveSshSession,
@@ -2449,6 +2451,26 @@ export const bridge = {
       } catch {
         /* fallback failed */
       }
+    }
+  },
+
+  /**
+   * Open an http(s) URL in the user's default browser.
+   *
+   * `window.open()` is a no-op inside the Tauri WebView (notably Linux
+   * WebKitGTK), so desktop builds go through the opener plugin (xdg-open /
+   * LaunchServices / ShellExecute). The browser-preview sandbox has a real
+   * browser, where window.open works as expected. Schemes are allowlisted
+   * to http(s) — terminal output is untrusted.
+   */
+  async openExternalUrl(url: string): Promise<void> {
+    const href = validateExternalUrl(url);
+    if (isTauri) {
+      await tauriOpenUrl(href);
+      return;
+    }
+    if (typeof window !== 'undefined') {
+      window.open(href, '_blank', 'noopener,noreferrer');
     }
   },
 

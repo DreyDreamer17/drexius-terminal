@@ -11,6 +11,13 @@
     "fs:allow-write-file",
     "clipboard-manager:allow-read-text",
     "clipboard-manager:allow-write-text",
-    "biometric:default"
+    "biometric:default",
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [
+        { "url": "http://*" },
+        { "url": "https://*" }
+      ]
+    }
   ]
 }

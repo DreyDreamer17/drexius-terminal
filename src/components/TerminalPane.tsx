@@ -724,7 +724,10 @@ export const TerminalPane = memo(function TerminalPane({
             : `⚡ Port :${banner.port} forwarded → ${url} (:${banner.port} was busy)`
         );
         if (openInBrowser) {
-          window.open(url, '_blank', 'noopener,noreferrer');
+          void bridge.openExternalUrl(url).catch((err) => {
+            const msg = isBridgeError(err) ? err.message : String(err);
+            toast(`Port forwarded, but the browser could not be opened (${msg}) — use Copy to grab the URL`);
+          });
         }
       } catch (err) {
         const msg = isBridgeError(err) ? err.message : String(err);
@@ -1831,6 +1834,14 @@ export const TerminalPane = memo(function TerminalPane({
       scrollback,
       macOptionIsMeta: optionAsMetaRef.current === 'both',
       macOptionClickForcesSelection: true,
+      // OSC 8 hyperlinks: xterm core's default activation shows a confirm()
+      // dialog and calls window.open() — both dead ends in the Tauri WebView
+      // on Linux. Route through the opener bridge (http/https allowlisted).
+      linkHandler: {
+        activate: (_event, uri) => {
+          void bridge.openExternalUrl(uri).catch((err) => console.warn('Failed to open link:', err));
+        },
+      },
       allowProposedApi: true,
       allowTransparency: isTranslucent,
       customGlyphs: true,
@@ -1877,7 +1888,10 @@ export const TerminalPane = memo(function TerminalPane({
     const search = new SearchAddon();
     term.loadAddon(fit);
     term.loadAddon(search);
-    term.loadAddon(new WebLinksAddon());
+    // The addon's default handler uses window.open(), a no-op in the Tauri WebView.
+    term.loadAddon(new WebLinksAddon((_event, uri) => {
+      void bridge.openExternalUrl(uri).catch((err) => console.warn('Failed to open link:', err));
+    }));
 
     // Enable Unicode 11 character widths for modern emojis and TUI glyphs
     try {
@@ -3665,7 +3679,10 @@ export const TerminalPane = memo(function TerminalPane({
                     type="button"
                     onClick={() => {
                       const url = `${portBanner.protocol === 'https' ? 'https' : 'http'}://127.0.0.1:${portBanner.localPort}`;
-                      window.open(url, '_blank', 'noopener,noreferrer');
+                      void bridge.openExternalUrl(url).catch((err) => {
+                        const msg = isBridgeError(err) ? err.message : String(err);
+                        toast(`Could not open ${url} in the browser: ${msg}`);
+                      });
                     }}
                     className="flex items-center gap-1 rounded-lg border border-emerald-400/35 bg-emerald-400/15 px-2.5 py-1 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-400/25 transition cursor-pointer"
                   >
