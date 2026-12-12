@@ -27,14 +27,14 @@ export const POPULAR_TERMINAL_FONTS: TerminalFontOption[] = [
   {
     id: 'Fira Code',
     label: 'Fira Code',
-    description: 'Iconic monospaced font with programming ligatures',
-    family: '"Fira Code", "Fira Code Retina"',
+    description: 'Bundled • Iconic monospaced font with programming ligatures',
+    family: '"Fira Code Variable", "Fira Code", "Fira Code Retina"',
   },
   {
     id: 'Cascadia Code',
     label: 'Cascadia Code',
-    description: 'Modern Microsoft terminal monospace font',
-    family: '"Cascadia Code", "Cascadia Mono"',
+    description: 'Bundled • Modern Microsoft terminal monospace font',
+    family: '"Cascadia Code Variable", "Cascadia Code", "Cascadia Mono"',
   },
   {
     id: 'Hack',
@@ -45,8 +45,8 @@ export const POPULAR_TERMINAL_FONTS: TerminalFontOption[] = [
   {
     id: 'Source Code Pro',
     label: 'Source Code Pro',
-    description: "Adobe's clean, legible open-source monospace font",
-    family: '"Source Code Pro"',
+    description: "Bundled • Adobe's clean, legible open-source monospace font",
+    family: '"Source Code Pro Variable", "Source Code Pro"',
   },
   {
     id: 'MesloLGS NF',
@@ -57,20 +57,20 @@ export const POPULAR_TERMINAL_FONTS: TerminalFontOption[] = [
   {
     id: 'Roboto Mono',
     label: 'Roboto Mono',
-    description: "Google's geometric monospaced typeface",
-    family: '"Roboto Mono"',
+    description: "Bundled • Google's geometric monospaced typeface",
+    family: '"Roboto Mono Variable", "Roboto Mono"',
   },
   {
     id: 'Ubuntu Mono',
     label: 'Ubuntu Mono',
-    description: 'Warm, distinctive Ubuntu terminal typeface',
+    description: 'Bundled • Warm, distinctive Ubuntu terminal typeface',
     family: '"Ubuntu Mono"',
   },
   {
     id: 'Inconsolata',
     label: 'Inconsolata',
-    description: 'Raph Levien classic humanist monospace font',
-    family: '"Inconsolata"',
+    description: 'Bundled • Raph Levien classic humanist monospace font',
+    family: '"Inconsolata Variable", "Inconsolata"',
   },
   {
     id: 'DejaVu Sans Mono',
@@ -102,6 +102,22 @@ export const POPULAR_TERMINAL_FONTS: TerminalFontOption[] = [
     description: 'Enter any font family installed on your system',
     family: '',
   },
+];
+
+/**
+ * Font ids whose binaries ship with the app (see the @fontsource imports in
+ * src/index.css). Everything else in POPULAR_TERMINAL_FONTS is a system font:
+ * it only renders if the OS has it installed, otherwise the fallback stack
+ * silently substitutes JetBrains Mono.
+ */
+export const BUNDLED_TERMINAL_FONT_IDS: string[] = [
+  'JetBrains Mono',
+  'Fira Code',
+  'Cascadia Code',
+  'Source Code Pro',
+  'Roboto Mono',
+  'Ubuntu Mono',
+  'Inconsolata',
 ];
 
 export const FONT_WEIGHT_OPTIONS: { id: TerminalFontWeight; label: string }[] = [

@@ -3,6 +3,19 @@
    native build. Subsets are split by unicode-range, so only the ones in use download. */
 @import "@fontsource-variable/inter";
 @import "@fontsource-variable/jetbrains-mono";
+/* Bundled terminal fonts: selecting one of these in Appearance settings must
+   change the rendered glyphs on every platform, not just where the user has
+   the font installed system-wide (a missing font silently falls back to
+   JetBrains Mono, which made the picker look broken — issue #62).
+   The remaining picker entries (Hack, Meslo, Menlo, Monaco, Consolas,
+   DejaVu, Custom) are system fonts and stay unbundled. */
+@import "@fontsource-variable/fira-code";
+@import "@fontsource-variable/cascadia-code";
+@import "@fontsource-variable/source-code-pro";
+@import "@fontsource-variable/roboto-mono";
+@import "@fontsource-variable/inconsolata";
+@import "@fontsource/ubuntu-mono";
+@import "@fontsource/ubuntu-mono/700.css";
 @import "tailwindcss";
 
 /* ─── Phone layout breakpoint ──────────────────────────────────────────────────

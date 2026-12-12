@@ -13,7 +13,7 @@
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build",
     "test:mobile": "node --experimental-strip-types --test tests/mobile-terminal.test.mjs tests/back-navigation.test.mjs",
-    "test:split": "node --experimental-strip-types --test tests/split-tree.test.mjs tests/shortcuts.test.mjs tests/terminal-input.test.mjs tests/command-history.test.mjs tests/terminal-renderer.test.mjs tests/terminal-clipboard.test.mjs tests/external-url.test.mjs",
+    "test:split": "node --experimental-strip-types --test tests/split-tree.test.mjs tests/shortcuts.test.mjs tests/terminal-input.test.mjs tests/command-history.test.mjs tests/terminal-renderer.test.mjs tests/terminal-clipboard.test.mjs tests/external-url.test.mjs tests/font-family.test.mjs",
     "test:split-ui": "node tests/split-layout.smoke.mjs",
     "test:mobile-ui": "node tests/mobile-ui.smoke.mjs",
     "test:csp": "node scripts/check-csp-guards.mjs",
@@ -21,8 +21,14 @@
     "docs:links": "node scripts/check-doc-links.mjs"
   },
   "dependencies": {
+    "@fontsource-variable/cascadia-code": "^5.3.1",
+    "@fontsource-variable/fira-code": "^5.3.1",
+    "@fontsource-variable/inconsolata": "^5.3.1",
     "@fontsource-variable/inter": "^5.3.0",
     "@fontsource-variable/jetbrains-mono": "^5.3.0",
+    "@fontsource-variable/roboto-mono": "^5.3.1",
+    "@fontsource-variable/source-code-pro": "^5.3.2",
+    "@fontsource/ubuntu-mono": "^5.3.1",
     "@tauri-apps/api": "^2.12.2",
     "@tauri-apps/plugin-biometric": "^2.5.0",
     "@tauri-apps/plugin-clipboard-manager": "^2.5.0",

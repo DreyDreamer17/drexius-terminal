@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { TERMINAL_FONT_MIN } from '../../lib/mobileTerminal';
 import {
+  BUNDLED_TERMINAL_FONT_IDS,
   FONT_WEIGHT_OPTIONS,
   POPULAR_TERMINAL_FONTS,
   resolveTerminalFontFamily,
@@ -128,6 +129,21 @@ export function AppearanceSettingsTab({
       return true;
     });
   }, [allThemes, themeSearch, themeFilter]);
+
+  // System-only fonts (not shipped with the app) render as JetBrains Mono when
+  // the OS doesn't have them — detect that so the picker can say so instead of
+  // looking broken (issue #62). Bundled fonts always count as available.
+  const selectedFontName =
+    uiPrefs.fontFamily === 'custom' ? uiPrefs.customFontFamily.trim() : uiPrefs.fontFamily;
+  const isBundledFont = BUNDLED_TERMINAL_FONT_IDS.includes(uiPrefs.fontFamily);
+  const isSelectedFontDetected = useMemo(() => {
+    if (isBundledFont || !selectedFontName || typeof document === 'undefined') return true;
+    try {
+      return document.fonts.check(`16px "${selectedFontName}"`);
+    } catch {
+      return true;
+    }
+  }, [isBundledFont, selectedFontName]);
 
   const wallpaperInputRef = useRef<HTMLInputElement>(null);
   const [showThemeCreator, setShowThemeCreator] = useState(false);
@@ -398,6 +414,14 @@ export function AppearanceSettingsTab({
                 Drexius will use this font if installed on your system, otherwise falling back to JetBrains Mono.
               </p>
             </div>
+          )}
+
+          {!isBundledFont && selectedFontName && !isSelectedFontDetected && (
+            <p className="text-[11px] text-amber-300/90">
+              &ldquo;{selectedFontName}&rdquo; doesn&rsquo;t appear to be installed on this system — the
+              preview and terminal will fall back to JetBrains Mono. Install the font, or pick a bundled
+              one above.
+            </p>
           )}
         </div>
 
