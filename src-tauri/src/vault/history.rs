@@ -77,6 +77,9 @@ pub struct CommandHistoryItem {
     pub starred: bool,
     #[serde(default = "default_run_count")]
     pub run_count: i64,
+    /// Command executed immediately before this one in the same pane (ghost sequence learning).
+    #[serde(default)]
+    pub prev_command: Option<String>,
 }
 
 /// Heuristic for commands that probably carry a credential. Shared by command history and the snapshot path,
@@ -118,6 +121,7 @@ pub fn command_history_add(
     host_label: String,
     command: String,
     cwd: Option<String>,
+    prev_command: Option<String>,
     vault: State<'_, Vault>,
 ) -> AppResult<CommandHistoryItem> {
     let trimmed = command.trim();
@@ -127,14 +131,18 @@ pub fn command_history_add(
     if looks_sensitive_command(trimmed) {
         return Err(AppError::Other("Not recorded: the command looks like it contains a credential.".into()));
     }
+    // Defense in depth: a predecessor that looks secret-bearing is never persisted.
+    let prev_command = prev_command
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty() && p.chars().count() <= 2000 && !looks_sensitive_command(p));
     let ts = now();
 
     vault.with(|c| {
         let host_key = host_id.as_deref().unwrap_or("");
         // Deduplicate by (host_id, command): bump timestamp, cwd, and frequency while preserving starred state.
-        let existing: Option<(String, bool, i64, Option<String>)> = c
+        let existing: Option<(String, bool, i64, Option<String>, Option<String>)> = c
             .query_row(
-                "SELECT id, starred, run_count, cwd FROM command_history
+                "SELECT id, starred, run_count, cwd, prev_command FROM command_history
                  WHERE COALESCE(host_id, '') = ?1 AND command = ?2
                  ORDER BY executed_at DESC LIMIT 1",
                 params![host_key, trimmed],
@@ -144,19 +152,21 @@ pub fn command_history_add(
                         r.get::<_, i64>(1)? != 0,
                         r.get::<_, i64>(2).unwrap_or(1).max(1),
                         r.get(3)?,
+                        r.get(4)?,
                     ))
                 },
             )
             .optional()?;
 
-        if let Some((eid, starred, prev_runs, prev_cwd)) = existing {
+        if let Some((eid, starred, prev_runs, prev_cwd, prev_prev)) = existing {
             let next_runs = prev_runs.saturating_add(1);
             let next_cwd = cwd.clone().or(prev_cwd);
+            let next_prev = prev_command.clone().or(prev_prev);
             c.execute(
                 "UPDATE command_history
-                 SET executed_at = ?1, cwd = ?2, host_label = ?3, run_count = ?4
-                 WHERE id = ?5",
-                params![ts, next_cwd, host_label, next_runs, eid],
+                 SET executed_at = ?1, cwd = ?2, host_label = ?3, run_count = ?4, prev_command = ?5
+                 WHERE id = ?6",
+                params![ts, next_cwd, host_label, next_runs, next_prev, eid],
             )?;
             return Ok(CommandHistoryItem {
                 id: eid,
@@ -167,6 +177,7 @@ pub fn command_history_add(
                 executed_at: ts,
                 starred,
                 run_count: next_runs,
+                prev_command: next_prev,
             });
         }
 
@@ -179,10 +190,11 @@ pub fn command_history_add(
             executed_at: ts,
             starred: false,
             run_count: 1,
+            prev_command,
         };
         c.execute(
-            "INSERT INTO command_history (id, host_id, host_label, command, cwd, executed_at, starred, run_count)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, 1)",
+            "INSERT INTO command_history (id, host_id, host_label, command, cwd, executed_at, starred, run_count, prev_command)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, 1, ?7)",
             params![
                 item.id,
                 item.host_id,
@@ -190,6 +202,7 @@ pub fn command_history_add(
                 item.command,
                 item.cwd,
                 item.executed_at,
+                item.prev_command,
             ],
         )?;
         // Cap unstarred history at 1000 unique (host, command) entries; starred commands are always kept.
@@ -214,7 +227,7 @@ pub fn command_history_list(
         if let Some(ref q) = search {
             let pattern = format!("%{}%", q);
             let mut st = c.prepare(
-                "SELECT id, host_id, host_label, command, cwd, executed_at, starred, run_count
+                "SELECT id, host_id, host_label, command, cwd, executed_at, starred, run_count, prev_command
                  FROM command_history
                  WHERE command LIKE ?1 OR host_label LIKE ?1 OR COALESCE(cwd, '') LIKE ?1
                  ORDER BY executed_at DESC LIMIT ?2",
@@ -230,12 +243,13 @@ pub fn command_history_list(
                     executed_at: r.get(5)?,
                     starred: starred_int != 0,
                     run_count: r.get::<_, i64>(7).unwrap_or(1).max(1),
+                    prev_command: r.get(8)?,
                 })
             })?.collect::<Result<Vec<_>, _>>()?;
             Ok(mapped)
         } else {
             let mut st = c.prepare(
-                "SELECT id, host_id, host_label, command, cwd, executed_at, starred, run_count
+                "SELECT id, host_id, host_label, command, cwd, executed_at, starred, run_count, prev_command
                  FROM command_history
                  ORDER BY executed_at DESC LIMIT ?1",
             )?;
@@ -250,6 +264,7 @@ pub fn command_history_list(
                     executed_at: r.get(5)?,
                     starred: starred_int != 0,
                     run_count: r.get::<_, i64>(7).unwrap_or(1).max(1),
+                    prev_command: r.get(8)?,
                 })
             })?.collect::<Result<Vec<_>, _>>()?;
             Ok(mapped)

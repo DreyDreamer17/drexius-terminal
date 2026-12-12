@@ -2223,7 +2223,7 @@ export const bridge = {
   },
 
   // ── Command History ──
-  async addCommandHistory(item: { hostId?: string | null; hostLabel: string; command: string; cwd?: string | null }): Promise<CommandHistoryItem> {
+  async addCommandHistory(item: { hostId?: string | null; hostLabel: string; command: string; cwd?: string | null; prevCommand?: string | null }): Promise<CommandHistoryItem> {
     const trimmed = item.command.trim();
     if (!trimmed) {
       throw new Error('Empty command');
@@ -2231,12 +2231,15 @@ export const bridge = {
     if (looksSensitiveCommand(trimmed)) {
       throw new Error('Not recorded: the command looks like it contains a credential.');
     }
+    const prevCommand =
+      item.prevCommand && !looksSensitiveCommand(item.prevCommand) ? item.prevCommand : null;
     if (isTauri) {
       const saved = await invoke<CommandHistoryItem>('command_history_add', {
         hostId: item.hostId ?? null,
         hostLabel: item.hostLabel,
         command: trimmed,
         cwd: item.cwd ?? null,
+        prevCommand,
       });
       commandHistoryStore.reconcile(saved);
       return saved;
@@ -2252,6 +2255,7 @@ export const bridge = {
       executedAt: nowMs,
       starred: false,
       runCount: 1,
+      prevCommand,
     };
     try {
       const list: CommandHistoryItem[] = JSON.parse(localStorage.getItem('drx.cmd_history') || '[]');
@@ -2265,6 +2269,7 @@ export const bridge = {
           cwd: item.cwd ?? prev.cwd,
           executedAt: nowMs,
           runCount: Math.max(1, prev.runCount ?? 1) + 1,
+          prevCommand: prevCommand ?? prev.prevCommand ?? null,
         };
       }
       list.unshift(memItem);

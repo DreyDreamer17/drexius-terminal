@@ -383,6 +383,8 @@ export const TerminalPane = memo(function TerminalPane({
   const searchInputRef = useRef<HTMLInputElement>(null);
   const sessionRef = useRef<string | null>(null);
   const lineRef = useRef('');
+  /** Last command submitted in this pane (ghost sequence context); filtered for secrets at record time. */
+  const lastExecutedRef = useRef<string | null>(null);
   const retryRef = useRef(0);
   const genRef = useRef(0);
   const onDataRef = useRef(onData);
@@ -561,8 +563,8 @@ export const TerminalPane = memo(function TerminalPane({
   cursorStyleRef.current = cursorStyle;
   const cursorBlinkRef = useRef(cursorBlink);
   cursorBlinkRef.current = cursorBlink;
-  const [suggestion, setSuggestion] = useState<{ full: string; suffix: string } | null>(null);
-  const suggestionRef = useRef<{ full: string; suffix: string } | null>(null);
+  const [suggestion, setSuggestion] = useState<{ full: string; suffix: string; hint?: string } | null>(null);
+  const suggestionRef = useRef<{ full: string; suffix: string; hint?: string } | null>(null);
   suggestionRef.current = suggestion;
   const ghostSuggestionsRef = useRef(ghostSuggestions);
   ghostSuggestionsRef.current = ghostSuggestions;
@@ -572,6 +574,8 @@ export const TerminalPane = memo(function TerminalPane({
   const [cwd, setCwd] = useState(pane.initialCwd || '~');
   const cwdRef = useRef(cwd);
   cwdRef.current = cwd;
+  /** False while cwd is still the '~' placeholder (no OSC 7 / title / cd / local sync yet). */
+  const cwdKnownRef = useRef(!!pane.initialCwd);
   const onCwdChangeRef = useRef(onCwdChange);
   onCwdChangeRef.current = onCwdChange;
   const localCwdTimerRef = useRef<number | null>(null);
@@ -779,6 +783,7 @@ export const TerminalPane = memo(function TerminalPane({
       if (!newCwd) return;
       const clean = newCwd.trim();
       if (!clean || clean === cwdRef.current || clean.includes('\0') || /[\r\n]/.test(clean)) return;
+      cwdKnownRef.current = true;
       cwdRef.current = clean;
       setCwd(clean);
       updateRef.current({ cwd: clean });
@@ -965,13 +970,20 @@ export const TerminalPane = memo(function TerminalPane({
   const recordExecutedCommand = useCallback(
     (rawCmd: string) => {
       const cmd = rawCmd.trim();
-      if (!cmd || cmd.length > 2000 || looksSensitiveCommand(cmd)) return;
+      if (!cmd || cmd.length > 2000) return;
+      // Sequence context updates even for secret-looking lines, but a secret is never persisted as prevCommand.
+      const prevCmd =
+        lastExecutedRef.current && !looksSensitiveCommand(lastExecutedRef.current)
+          ? lastExecutedRef.current
+          : null;
+      lastExecutedRef.current = cmd;
+      if (looksSensitiveCommand(cmd)) return;
 
       const sid = sessionRef.current;
       const targetHost = hostRef.current;
       const hostId = isLocal ? null : targetHost.id;
       const hostLabel = isLocal ? 'Local Terminal' : targetHost.label;
-      const currentCwd = cwdRef.current || '~';
+      const currentCwd = cwdKnownRef.current ? cwdRef.current : null;
 
       update({ lastCommand: cmd });
       if (!isLocal && sid) {
@@ -982,12 +994,14 @@ export const TerminalPane = memo(function TerminalPane({
         hostLabel,
         command: cmd,
         cwd: currentCwd,
+        prevCommand: prevCmd,
       });
       bridge.addCommandHistory({
         hostId,
         hostLabel,
         command: cmd,
         cwd: currentCwd,
+        prevCommand: prevCmd,
       }).catch(() => {});
     },
     [isLocal, update],
@@ -1027,7 +1041,9 @@ export const TerminalPane = memo(function TerminalPane({
 
     const match = rankGhostSuggestion(prefix, commandHistoryStore.getEntries(), {
       hostId: isLocal ? null : hostRef.current.id,
-      cwd: cwdRef.current,
+      cwd: cwdKnownRef.current ? cwdRef.current : null,
+      prevCommand: lastExecutedRef.current,
+      dismissals: commandHistoryStore.getDismissals(),
     });
 
     if (!match) {
@@ -1038,6 +1054,7 @@ export const TerminalPane = memo(function TerminalPane({
     const next = {
       full: match.full,
       suffix: match.suffix,
+      hint: match.hint,
     };
     suggestionRef.current = next;
     setSuggestion(next);
@@ -1109,7 +1126,7 @@ export const TerminalPane = memo(function TerminalPane({
     if (!remaining) {
       clearSuggestion();
     } else {
-      const next = { full: s.full, suffix: remaining };
+      const next = { full: s.full, suffix: remaining, hint: s.hint };
       suggestionRef.current = next;
       setSuggestion(next);
     }
@@ -2566,6 +2583,13 @@ export const TerminalPane = memo(function TerminalPane({
       if (ghostAction === 'dismiss-consume') {
         e.preventDefault();
         e.stopPropagation();
+        // Explicit rejection teaches the ranker to sink this suggestion (decaying, session-scoped).
+        if (suggestionRef.current) {
+          commandHistoryStore.recordDismissal(
+            suggestionRef.current.full,
+            isLocal ? null : hostRef.current.id,
+          );
+        }
         clearSuggestion();
         return false;
       }
@@ -3810,7 +3834,7 @@ export const TerminalPane = memo(function TerminalPane({
               whiteSpace: 'pre',
             }}
             className="select-none text-slate-400/50 hover:text-cyan-400/90 active:text-cyan-300 transition-colors"
-            title="Tap to complete (→ full · Ctrl+→ word)"
+            title={suggestion.hint ? `${suggestion.hint} — tap to complete (→ full · Ctrl+→ word)` : 'Tap to complete (→ full · Ctrl+→ word)'}
           >
             {suggestion.suffix.replace(/ /g, '\u00A0')}
           </div>

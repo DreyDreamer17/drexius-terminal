@@ -506,6 +506,8 @@ export interface CommandHistoryItem {
   executedAt: number;
   starred: boolean;
   runCount?: number;
+  /** Command executed immediately before this one in the same pane (sequence learning); null when unknown/none. */
+  prevCommand?: string | null;
 }
 
 export interface ClipboardItem {

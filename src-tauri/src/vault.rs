@@ -95,7 +95,7 @@ CREATE TABLE IF NOT EXISTS paired_devices (
 CREATE TABLE IF NOT EXISTS command_history (
     id TEXT PRIMARY KEY, host_id TEXT, host_label TEXT NOT NULL, command TEXT NOT NULL,
     cwd TEXT, executed_at INTEGER NOT NULL, starred INTEGER NOT NULL DEFAULT 0,
-    run_count INTEGER NOT NULL DEFAULT 1
+    run_count INTEGER NOT NULL DEFAULT 1, prev_command TEXT
 );
 CREATE TABLE IF NOT EXISTS clipboard_history (
     id TEXT PRIMARY KEY, content TEXT NOT NULL, char_count INTEGER NOT NULL,
@@ -259,6 +259,14 @@ impl Vault {
                  CREATE INDEX IF NOT EXISTS idx_command_history_executed_at ON command_history (executed_at DESC);"
             )?;
             tx.pragma_update(None, "user_version", 6)?;
+            tx.commit()?;
+        }
+        // v7: command_history gains prev_command for ghost-suggestion sequence learning
+        let user_version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap_or(6);
+        if user_version < 7 {
+            let tx = conn.unchecked_transaction()?;
+            add_column_if_missing(&tx, "command_history", "prev_command", "TEXT")?;
+            tx.pragma_update(None, "user_version", 7)?;
             tx.commit()?;
         }
         *self.inner.lock() = Some(Unlocked { conn, root_key: key });
@@ -704,5 +712,41 @@ mod tests {
             let _ = std::fs::remove_file(&saved_path);
             assert_eq!(mode, 0o600, "emergency kit file must be mode 0600, got: {mode:o}");
         }
+    }
+
+    #[test]
+    fn test_v7_migration_adds_prev_command_preserving_rows() {
+        // Simulate a v6-shaped command_history (no prev_command column), then apply the
+        // same add_column_if_missing call the v7 unlock migration makes.
+        let conn = Connection::open_in_memory().expect("in-memory db");
+        conn.execute_batch(
+            "CREATE TABLE command_history (
+                id TEXT PRIMARY KEY, host_id TEXT, host_label TEXT NOT NULL, command TEXT NOT NULL,
+                cwd TEXT, executed_at INTEGER NOT NULL, starred INTEGER NOT NULL DEFAULT 0,
+                run_count INTEGER NOT NULL DEFAULT 1
+            );
+            INSERT INTO command_history (id, host_label, command, executed_at, run_count)
+            VALUES ('1', 'Prod', 'git status', 1750000000, 7);",
+        )
+        .expect("seed v6 table");
+
+        add_column_if_missing(&conn, "command_history", "prev_command", "TEXT").expect("v7 migration");
+        // Idempotent: a second run (fresh DBs already carry the column) is a no-op.
+        add_column_if_missing(&conn, "command_history", "prev_command", "TEXT").expect("v7 migration rerun");
+
+        conn.execute(
+            "UPDATE command_history SET prev_command = ?1 WHERE id = '1'",
+            ["cd /srv/app"],
+        )
+        .expect("write prev_command");
+
+        let (cmd, runs, prev): (String, i64, Option<String>) = conn
+            .query_row("SELECT command, run_count, prev_command FROM command_history WHERE id = '1'", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .expect("read migrated row");
+        assert_eq!(cmd, "git status");
+        assert_eq!(runs, 7);
+        assert_eq!(prev.as_deref(), Some("cd /srv/app"));
     }
 }

@@ -216,28 +216,83 @@ export function extractNextSuggestionWord(suffix: string): string {
   return match ? match[0] : suffix;
 }
 
+export interface GhostDismissal {
+  count: number;
+  lastAtMs: number;
+}
+
 export interface GhostRankContext {
   hostId?: string | null;
   cwd?: string | null;
   nowMs?: number;
+  /** Last command executed in this pane — entries that historically followed it get a sequence bonus. */
+  prevCommand?: string | null;
+  /** Explicit Esc-dismissals per `${hostId}\0${command}` (see dismissalKey), session-scoped. */
+  dismissals?: ReadonlyMap<string, GhostDismissal>;
 }
 
 export interface GhostSuggestionMatch {
   full: string;
   suffix: string;
   source: 'history' | 'builtin';
+  /** Human-readable provenance for the ghost tooltip, e.g. "ran 12× · 2h ago · in app". */
+  hint: string;
+}
+
+/** Key for dismissal bookkeeping: one command per host (null host = local terminal). */
+export function dismissalKey(hostId: string | null | undefined, command: string): string {
+  return `${hostId ?? ''}\0${command}`;
+}
+
+/** A cwd of exactly '~' means "never resolved" (pane default), not the home directory — treat as unknown. */
+function normalizeKnownCwd(cwd?: string | null): string {
+  const normalized = normalizeHistoryCwd(cwd);
+  return normalized === '~' ? '' : normalized;
+}
+
+function pathSegments(path: string): string[] {
+  return path.split('/').filter((s) => s.length > 0);
+}
+
+function commonSegmentCount(a: readonly string[], b: readonly string[]): number {
+  let n = 0;
+  while (n < a.length && n < b.length && a[n] === b[n]) n++;
+  return n;
+}
+
+/** True when one path is a strict ancestor of the other (same project, different subdir). */
+function isAncestorRelated(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length === b.length) return false;
+  const [shorter, longer] = a.length < b.length ? [a, b] : [b, a];
+  return shorter.every((seg, i) => seg === longer[i]);
+}
+
+function formatGhostAge(ageMs: number): string {
+  if (ageMs < 60_000) return 'just now';
+  if (ageMs < 3_600_000) return `${Math.round(ageMs / 60_000)}m ago`;
+  if (ageMs < 86_400_000) return `${Math.round(ageMs / 3_600_000)}h ago`;
+  return `${Math.round(ageMs / 86_400_000)}d ago`;
+}
+
+/** Esc-dismissal penalty: 15 points per dismissal (capped 60), decaying with a 24h half-life. */
+export function dismissalPenalty(dismissal: GhostDismissal | undefined, nowMs: number): number {
+  if (!dismissal || dismissal.count <= 0) return 0;
+  const raw = Math.min(60, dismissal.count * 15);
+  const ageHours = Math.max(0, nowMs - dismissal.lastAtMs) / 3_600_000;
+  return raw * Math.pow(0.5, ageHours / 24);
 }
 
 /**
- * Selects the best inline ghost suggestion for `prefix` using context-aware frecency ranking:
- *   Tier 4 (4000): same host + same normalized CWD
- *   Tier 3 (3000): same host
- *   Tier 2 (2000): starred / bookmarked on another host
- *   Tier 1 (1000): global history across other hosts
- *   Fallback:      built-in `COMMON_SHELL_COMMANDS`
+ * Selects the best inline ghost suggestion for `prefix`.
  *
- * Within each tier, candidates are ranked by recency decay + frequency (`runCount`),
- * with a small tie-breaker for exact-case prefix match.
+ * Scoring is multiplicative: a frecency base (recency decay + frequency) scaled by a
+ * context factor, so strong frecency can occasionally overcome weaker context instead
+ * of being permanently locked out by tier cliffs:
+ *   same host ×1.25 · same-host same CWD ×1.28 more · ancestor/descendant CWD ×1.16 more
+ *   · sibling CWDs sharing ≥2 leading segments ×1.08 more · other-host exact CWD ×1.15
+ *   · starred ×1.5 · follows the pane's previous command ×1.35
+ * Explicit Esc-dismissals subtract a decaying penalty. A cwd of '~' is "unknown" and
+ * earns no CWD factor. Fallback: built-in `COMMON_SHELL_COMMANDS`.
  */
 export function rankGhostSuggestion(
   prefix: string,
@@ -249,11 +304,14 @@ export function rankGhostSuggestion(
 
   const prefixLower = prefix.toLowerCase();
   const targetHost = context.hostId ?? null;
-  const targetCwd = normalizeHistoryCwd(context.cwd);
+  const targetCwd = normalizeKnownCwd(context.cwd);
+  const targetSegs = pathSegments(targetCwd);
   const nowMs = context.nowMs ?? Date.now();
+  const prevCommand = context.prevCommand?.trim() ?? '';
 
-  let bestCmd: string | null = null;
+  let bestEntry: CommandHistoryItem | null = null;
   let bestScore = -1;
+  let bestFollowsPrev = false;
 
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i];
@@ -263,45 +321,77 @@ export function rankGhostSuggestion(
 
     const entryHost = entry.hostId ?? null;
     const sameHost = entryHost === targetHost;
-    const entryCwd = normalizeHistoryCwd(entry.cwd);
-    const sameCwd = sameHost && targetCwd.length > 0 && entryCwd === targetCwd;
-
-    let tierScore: number;
-    if (sameCwd) {
-      tierScore = 4000;
-    } else if (sameHost) {
-      tierScore = 3000;
-    } else if (entry.starred) {
-      tierScore = 2000;
-    } else {
-      tierScore = 1000;
-    }
+    const entryCwd = normalizeKnownCwd(entry.cwd);
 
     const executedMs = normalizeHistoryTimestampMs(entry.executedAt);
     const ageMs = Math.max(0, nowMs - executedMs);
     const ageHours = ageMs / 3_600_000;
     // 24h half-life recency (0..120) + immediate-session boost (+40 within 10 min)
     const recencyScore = 120 / (1 + ageHours / 24) + (ageMs <= 600_000 ? 40 : 0);
-    // Log-scaled frequency boost (0..60)
+    // Log-scaled frequency (0..60); saturates around 16 runs by design
     const runs = Math.max(1, entry.runCount ?? 1);
     const freqScore = Math.min(60, Math.log2(runs) * 15);
-    // Starred boost within same-host tiers
-    const starBoost = sameHost && entry.starred ? 40 : 0;
     // Exact-case prefix match tie-breaker
     const caseBoost = cmd.startsWith(prefix) ? 5 : 0;
 
-    const score = tierScore + recencyScore + freqScore + starBoost + caseBoost;
+    let factor = 1;
+    if (entry.starred) factor *= 1.5;
+    if (sameHost) {
+      factor *= 1.25;
+      if (targetCwd && entryCwd) {
+        if (entryCwd === targetCwd) {
+          factor *= 1.28;
+        } else {
+          const entrySegs = pathSegments(entryCwd);
+          if (isAncestorRelated(entrySegs, targetSegs)) {
+            factor *= 1.16;
+          } else if (commonSegmentCount(entrySegs, targetSegs) >= 2) {
+            factor *= 1.08;
+          }
+        }
+      }
+    } else if (targetCwd && entryCwd === targetCwd) {
+      factor *= 1.15;
+    }
+
+    const followsPrev =
+      prevCommand.length > 0 && !!entry.prevCommand && entry.prevCommand.trim() === prevCommand;
+    if (followsPrev) factor *= 1.35;
+
+    const base = 10 + recencyScore + freqScore + caseBoost;
+    const penalty = dismissalPenalty(
+      context.dismissals?.get(dismissalKey(entryHost, cmd)),
+      nowMs,
+    );
+    const score = base * factor - penalty;
+
     if (score > bestScore) {
       bestScore = score;
-      bestCmd = cmd;
+      bestEntry = entry;
+      bestFollowsPrev = followsPrev;
     }
   }
 
-  if (bestCmd) {
+  if (bestEntry) {
+    const runs = Math.max(1, bestEntry.runCount ?? 1);
+    const ageMs = Math.max(0, nowMs - normalizeHistoryTimestampMs(bestEntry.executedAt));
+    const bits: string[] = [];
+    if (bestEntry.starred) bits.push('starred');
+    bits.push(`ran ${runs}× · ${formatGhostAge(ageMs)}`);
+    const entryCwd = normalizeKnownCwd(bestEntry.cwd);
+    if (entryCwd) {
+      const segs = pathSegments(entryCwd);
+      bits.push(`in ${segs[segs.length - 1] ?? entryCwd}`);
+    }
+    if (bestFollowsPrev && bestEntry.prevCommand) {
+      const prev = bestEntry.prevCommand.trim();
+      bits.push(`follows ${prev.length > 32 ? `${prev.slice(0, 32)}…` : prev}`);
+    }
     return {
-      full: bestCmd,
-      suffix: bestCmd.slice(prefix.length),
+      full: bestEntry.command,
+      suffix: bestEntry.command.slice(prefix.length),
       source: 'history',
+      hint: bits.join(' · '),
     };
   }
 
@@ -311,7 +401,7 @@ export function rankGhostSuggestion(
     const cmd = fallbackCommands[i];
     if (cmd.length <= prefix.length) continue;
     if (cmd.startsWith(prefix)) {
-      return { full: cmd, suffix: cmd.slice(prefix.length), source: 'builtin' };
+      return { full: cmd, suffix: cmd.slice(prefix.length), source: 'builtin', hint: 'common command' };
     }
     if (!fallbackCaseFold && cmd.toLowerCase().startsWith(prefixLower)) {
       fallbackCaseFold = cmd;
@@ -323,6 +413,7 @@ export function rankGhostSuggestion(
       full: fallbackCaseFold,
       suffix: fallbackCaseFold.slice(prefix.length),
       source: 'builtin',
+      hint: 'common command',
     };
   }
 
@@ -356,6 +447,8 @@ export class CommandHistoryStore {
   private listeners = new Set<HistoryStoreListener>();
   private hydrated = false;
   private inflightHydration: Promise<CommandHistoryItem[]> | null = null;
+  /** Session-scoped Esc-dismissal counts feeding rankGhostSuggestion penalties (not persisted). */
+  private dismissals = new Map<string, GhostDismissal>();
 
   getEntries(): readonly CommandHistoryItem[] {
     return this.entries;
@@ -440,6 +533,7 @@ export class CommandHistoryStore {
     executedAt?: number;
     starred?: boolean;
     runCount?: number;
+    prevCommand?: string | null;
   }): CommandHistoryItem | null {
     const trimmed = input.command.trim();
     if (!trimmed || looksSensitiveCommand(trimmed)) return null;
@@ -464,6 +558,7 @@ export class CommandHistoryStore {
         executedAt,
         starred: input.starred ?? prev.starred,
         runCount: input.runCount ?? Math.max(1, prev.runCount ?? 1) + 1,
+        prevCommand: input.prevCommand ?? prev.prevCommand ?? null,
       };
     } else {
       nextItem = {
@@ -475,6 +570,7 @@ export class CommandHistoryStore {
         executedAt,
         starred: input.starred ?? false,
         runCount: input.runCount ?? 1,
+        prevCommand: input.prevCommand ?? null,
       };
     }
 
@@ -521,11 +617,32 @@ export class CommandHistoryStore {
   }
 
   remove(id: string): void {
+    const removed = this.entries.find((item) => item.id === id);
     const nextList = this.entries.filter((item) => item.id !== id);
     if (nextList.length !== this.entries.length) {
       this.entries = nextList;
+      // A deleted command's dismissal record is moot; drop every host's entry for it.
+      if (removed) {
+        for (const key of [...this.dismissals.keys()]) {
+          if (key.endsWith(`\0${removed.command}`)) this.dismissals.delete(key);
+        }
+      }
       this.emit();
     }
+  }
+
+  /** Records an explicit Esc-dismissal of `command` on `hostId` (session-scoped negative feedback). */
+  recordDismissal(command: string, hostId?: string | null, atMs: number = Date.now()): void {
+    const trimmed = command.trim();
+    if (!trimmed) return;
+    if (this.dismissals.size >= 2000) this.dismissals.clear();
+    const key = dismissalKey(hostId, trimmed);
+    const prev = this.dismissals.get(key);
+    this.dismissals.set(key, { count: (prev?.count ?? 0) + 1, lastAtMs: atMs });
+  }
+
+  getDismissals(): ReadonlyMap<string, GhostDismissal> {
+    return this.dismissals;
   }
 
   clearUnstarred(): void {
@@ -540,6 +657,7 @@ export class CommandHistoryStore {
     this.entries = [];
     this.hydrated = false;
     this.inflightHydration = null;
+    this.dismissals.clear();
     this.emit();
   }
 }
