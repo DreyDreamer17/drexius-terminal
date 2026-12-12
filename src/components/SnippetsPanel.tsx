@@ -4,6 +4,7 @@ import {
   Plus,
   Play,
   Radio,
+  ClipboardPaste,
   Pencil,
   Trash2,
   Code2,
@@ -74,6 +75,7 @@ export function SnippetsPanel({
     s: Snippet;
     vars: Record<string, string>;
     broadcast: boolean;
+    insertOnly?: boolean;
   } | null>(null);
 
   useBackHandler(running !== null, () => setRunning(null), BackPriority.PANEL_SUBVIEW);
@@ -105,7 +107,23 @@ export function SnippetsPanel({
     toast(broadcast ? `Broadcast to ${targets.length} session(s)` : 'Snippet executed');
   };
 
-  const start = (s: Snippet, broadcast: boolean) => {
+  /** Type the command into the active pane without pressing Enter, so it can be
+   *  reviewed/edited first. Uses the pane's insert path (focuses the terminal). */
+  const insertIntoTerminal = (cmd: string) => {
+    const target = registry.get(activePaneId ?? '');
+    if (!target || target.status !== 'connected') {
+      toast('No connected session to insert into');
+      return;
+    }
+    if (target.insert) {
+      target.insert(cmd, false);
+    } else {
+      target.send(cmd);
+    }
+    toast('Inserted into terminal');
+  };
+
+  const start = (s: Snippet, broadcast: boolean, insertOnly = false) => {
     const ph = placeholders(s.command);
     if (ph.length) {
       const remembered = loadSavedSnippetVars(s.id);
@@ -113,7 +131,10 @@ export function SnippetsPanel({
         s,
         broadcast,
         vars: Object.fromEntries(ph.map((p) => [p, remembered[p] ?? ''])),
+        insertOnly,
       });
+    } else if (insertOnly) {
+      insertIntoTerminal(s.command);
     } else {
       exec(s.command, broadcast);
     }
@@ -359,19 +380,21 @@ export function SnippetsPanel({
             <button
               onClick={() => {
                 saveSnippetVars(running.s.id, running.vars);
-                exec(
-                  running.s.command.replace(
-                    /\{\{\s*(\w+)\s*\}\}/g,
-                    (_, k) => running.vars[k] ?? ''
-                  ),
-                  running.broadcast
+                const filled = running.s.command.replace(
+                  /\{\{\s*(\w+)\s*\}\}/g,
+                  (_, k) => running.vars[k] ?? ''
                 );
+                if (running.insertOnly) {
+                  insertIntoTerminal(filled);
+                } else {
+                  exec(filled, running.broadcast);
+                }
                 setRunning(null);
               }}
               className="flex items-center gap-1 rounded-md bg-cyan-400 px-2.5 py-1 text-[11px] font-semibold text-black"
             >
-              <Check className="h-3 w-3" />
-              Run
+              {running.insertOnly ? <ClipboardPaste className="h-3 w-3" /> : <Check className="h-3 w-3" />}
+              {running.insertOnly ? 'Insert' : 'Run'}
             </button>
           </div>
         </div>
@@ -412,6 +435,13 @@ export function SnippetsPanel({
                         className="rounded p-1 text-emerald-300 hover:bg-emerald-400/10"
                       >
                         <Play className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        title="Insert into active pane (without running)"
+                        onClick={() => start(s, false, true)}
+                        className="rounded p-1 text-sky-300 hover:bg-sky-400/10"
+                      >
+                        <ClipboardPaste className="h-3.5 w-3.5" />
                       </button>
                       <button
                         title="Broadcast to all sessions"

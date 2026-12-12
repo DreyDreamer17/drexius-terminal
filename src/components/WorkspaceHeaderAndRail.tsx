@@ -342,6 +342,33 @@ export function WorkspaceHeader({
             <span className="font-semibold hidden sm:inline">SFTP</span>
           </button>
         )}
+        {uiPrefs.showSnippets && (
+          <button
+            onClick={() => setPanel((p) => (p === 'snippets' ? null : 'snippets'))}
+            title="Snippets — reusable commands (docked right on desktop)"
+            className={cn(
+              'flex h-7 items-center gap-1.5 rounded-xl px-2.5 text-xs font-medium transition-all duration-150 border shadow-sm select-none',
+              panel === 'snippets'
+                ? 'text-white'
+                : 'bg-white/[0.05] border-white/10 text-slate-300 hover:bg-white/[0.1] hover:text-white hover:border-white/20'
+            )}
+            style={
+              panel === 'snippets'
+                ? {
+                    backgroundColor: `${theme.accent}18`,
+                    borderColor: `${theme.accent}45`,
+                    boxShadow: `0 0 16px ${theme.accent}25`,
+                  }
+                : undefined
+            }
+          >
+            <Code2
+              className="h-3.5 w-3.5 transition-colors"
+              style={{ color: panel === 'snippets' ? theme.accent : theme?.accent || '#22d3ee' }}
+            />
+            <span className="font-semibold hidden sm:inline">Snippets</span>
+          </button>
+        )}
       </div>
 
       <div className="h-4 w-[1px] bg-white/10 mx-0.5 shrink-0" />
@@ -1534,9 +1561,12 @@ export function WorkspaceSidePanel({
   showSettings,
   toast,
 }: WorkspaceSidePanelProps) {
+  // Desktop Snippets is docked in the main row (see App.tsx) — it must not also
+  // render as a blurred overlay here. Mobile keeps the current overlay/drawer paths.
+  const showOverlayPanel = panel !== null && (mobile || panel !== 'snippets');
   return (
     <>
-      {panel && (
+      {showOverlayPanel && (
         <>
           <div
             className="max-md:hidden fixed inset-0 z-30 bg-black/60 backdrop-blur-sm transition-opacity animate-in fade-in duration-150"

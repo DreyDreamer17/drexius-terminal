@@ -345,6 +345,21 @@ export default function App() {
 
   const [showAI, setShowAI] = useState(false);
 
+  // The right dock is a single slot: AI Assistant and docked Snippets are mutually
+  // exclusive on desktop, so opening one closes the other (most recently opened
+  // wins) instead of both squeezing the terminal from the right simultaneously.
+  const prevShowAIRef = useRef(showAI);
+  useEffect(() => {
+    const aiWasOn = prevShowAIRef.current;
+    prevShowAIRef.current = showAI;
+    if (mobile || panel !== 'snippets' || !showAI) return;
+    if (!aiWasOn) {
+      setPanel(null);
+    } else {
+      setShowAI(false);
+    }
+  }, [panel, showAI, mobile]);
+
   // Persist workspace tabs, activeTabId, and mobilePage so WebView reloads or
   // Android Activity recreations restore the exact open terminal tabs.
   useEffect(() => {
@@ -519,6 +534,59 @@ export default function App() {
       window.removeEventListener('mouseup', onMouseUp);
       try {
         localStorage.setItem('drx.ai.panel_width', String(aiWidthRef.current));
+      } catch {}
+    };
+
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
+  }, []);
+
+  // Docked Snippets panel (desktop): mirrors the AI aside — a flex sibling that
+  // pushes the terminal narrower instead of overlaying it with a blurred backdrop.
+  const [snippetsWidth, setSnippetsWidth] = useState<number>(() => {
+    try {
+      const saved = localStorage.getItem('drx.snippets.panel_width');
+      if (saved) {
+        const n = parseInt(saved, 10);
+        if (Number.isFinite(n) && n >= 260 && n <= 900) return n;
+      }
+    } catch {}
+    return 340;
+  });
+  const [isResizingSnippets, setIsResizingSnippets] = useState(false);
+  const snippetsWidthRef = useRef(snippetsWidth);
+  snippetsWidthRef.current = snippetsWidth;
+
+  const startSnippetsResize = useCallback((e: React.MouseEvent) => {
+    e.preventDefault();
+    setIsResizingSnippets(true);
+
+    const startX = e.clientX;
+    const startW = snippetsWidthRef.current;
+    let rafId = 0;
+    let pendingWidth = startW;
+
+    const apply = () => {
+      rafId = 0;
+      setSnippetsWidth(pendingWidth);
+    };
+
+    const onMouseMove = (moveEvent: MouseEvent) => {
+      const deltaX = moveEvent.clientX - startX;
+      const maxAllowed = Math.max(340, window.innerWidth - 400);
+      pendingWidth = Math.max(260, Math.min(maxAllowed, startW - deltaX));
+      if (!rafId) {
+        rafId = requestAnimationFrame(apply);
+      }
+    };
+
+    const onMouseUp = () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      setIsResizingSnippets(false);
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+      try {
+        localStorage.setItem('drx.snippets.panel_width', String(snippetsWidthRef.current));
       } catch {}
     };
 
@@ -2581,7 +2649,7 @@ export default function App() {
         {/* Main workspace */}
         <main inert={mobile && !mobileWorkspaceVisible} className={cn("relative flex min-w-0 flex-1 flex-col", mobile && !mobileWorkspaceVisible && "invisible")}>
           {/* Panes */}
-        <div className="relative min-h-0 flex-1 overflow-hidden" onClick={() => { setShowThemes(false); setQuick(false); setPanel(null); }}>
+        <div className="relative min-h-0 flex-1 overflow-hidden" onClick={() => { setShowThemes(false); setQuick(false); if (mobile || panel !== 'snippets') setPanel(null); }}>
           {(!tabs.length || (mobile && mobilePage === 'terminals' && !tabs.some(t => t.panes.length))) && (
             <Welcome
               hosts={hosts}
@@ -2907,6 +2975,47 @@ export default function App() {
           />}
         </div>
       </aside>
+
+      {/* Docked Snippets panel (desktop) — on the right beside the AI assistant,
+          pushing the terminal narrower instead of overlaying it under a backdrop. */}
+      {!mobile && panel === 'snippets' && (
+        <>
+          <div
+            onMouseDown={startSnippetsResize}
+            className={cn(
+              "group relative z-30 w-1 shrink-0 cursor-col-resize select-none bg-transparent hover:bg-cyan-400/50 transition-colors",
+              isResizingSnippets && "bg-cyan-400/80"
+            )}
+            title="Drag to resize Snippets panel (Double-click to reset)"
+            onDoubleClick={() => {
+              setSnippetsWidth(340);
+              localStorage.setItem('drx.snippets.panel_width', '340');
+            }}
+          >
+            <div className="absolute inset-y-0 -left-1.5 -right-1.5" />
+          </div>
+          <aside
+            style={{ width: `${snippetsWidth}px`, background: theme.xterm.background || '#0e131d' }}
+            className="relative shrink-0 min-w-0 max-w-full flex flex-col overflow-hidden border-l border-white/10"
+            aria-label="Snippets panel"
+          >
+            <SnippetsPanel
+              snippets={snippets}
+              activePaneId={activePaneId}
+              onSave={saveSnippet}
+              onDelete={deleteSnippet}
+              onOpenDeploy={() => {
+                setPanel(null);
+                setShowDeployModal(true);
+              }}
+              toast={toast}
+            />
+          </aside>
+        </>
+      )}
+      {isResizingSnippets && (
+        <div className="fixed inset-0 z-50 cursor-col-resize select-none pointer-events-auto" />
+      )}
       {toolDrawer === 'snippets' && (
         <DrawerShell drawer={drawer} label="Snippets drawer" background={drawerBg} accent={SNIPPET_TINT}>
           <SnippetsPanel snippets={snippets} activePaneId={activePaneId} onSave={saveSnippet} onDelete={deleteSnippet} onOpenDeploy={() => setShowDeployModal(true)} toast={toast}
