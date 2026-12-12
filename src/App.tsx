@@ -2818,6 +2818,7 @@ export default function App() {
                           wallpaperOpacity={uiPrefs.wallpaperOpacity}
                           scrollback={uiPrefs.scrollback}
                           ghostSuggestions={uiPrefs.ghostSuggestions}
+                          dropdownSuggestions={uiPrefs.dropdownSuggestions}
                           copyOnSelect={uiPrefs.copyOnSelect}
                           rightClickPaste={uiPrefs.rightClickPaste}
                           optionAsMeta={uiPrefs.optionAsMeta}

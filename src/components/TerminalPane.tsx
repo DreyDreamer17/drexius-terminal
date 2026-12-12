@@ -4,6 +4,7 @@ import { TerminalSelection } from './TerminalSelection';
 import {
   isTerminalModifierKey,
   modifiedTerminalInput,
+  resolveDropdownSuggestionKeyAction,
   resolveGhostAccessoryAction,
   resolveGhostSuggestionKeyAction,
   deduplicateMobileInput,
@@ -85,12 +86,15 @@ import {
   parseOsc52Clipboard,
 } from '../lib/terminalClipboard';
 import {
+  COMMON_SHELL_COMMANDS,
   commandHistoryStore,
   extractBracketedPastePayload,
   extractNextSuggestionWord,
   looksSensitiveCommand,
   rankGhostSuggestion,
+  rankGhostSuggestions,
   stripShellPrompt,
+  type GhostSuggestionCandidate,
 } from '../lib/commandHistory';
 import { ClipboardModal } from './ClipboardModal';
 import { CommandSearchModal } from './CommandSearchModal';
@@ -173,6 +177,11 @@ function extractPathFromTitle(title: string): string | null {
   }
 
   return null;
+}
+
+/** Appends an alpha suffix to a 6-digit hex color; returns other formats unchanged. */
+function withAlpha(hex: string, alpha: string): string {
+  return /^#[0-9a-f]{6}$/i.test(hex) ? `${hex}${alpha}` : hex;
 }
 
 /**
@@ -259,6 +268,8 @@ interface Props {
   cursorBlink?: boolean;
   scrollback?: number;
   ghostSuggestions?: boolean;
+  /** Desktop-only Termius-style suggestion dropdown; mutually exclusive with ghostSuggestions. */
+  dropdownSuggestions?: boolean;
   copyOnSelect?: boolean;
   rightClickPaste?: boolean;
   optionAsMeta?: OptionAsMetaMode;
@@ -339,6 +350,7 @@ export const TerminalPane = memo(function TerminalPane({
   cursorBlink = true,
   scrollback = 10000,
   ghostSuggestions = true,
+  dropdownSuggestions = false,
   copyOnSelect = false,
   rightClickPaste = false,
   optionAsMeta = 'both',
@@ -568,6 +580,16 @@ export const TerminalPane = memo(function TerminalPane({
   suggestionRef.current = suggestion;
   const ghostSuggestionsRef = useRef(ghostSuggestions);
   ghostSuggestionsRef.current = ghostSuggestions;
+  // Desktop suggestion dropdown (Termius-style ranked list). Selection -1 = nothing navigated to yet.
+  const [dropdownItems, setDropdownItems] = useState<GhostSuggestionCandidate[]>([]);
+  const [dropdownSel, setDropdownSel] = useState(-1);
+  const [dropdownQuery, setDropdownQuery] = useState('');
+  const dropdownRef = useRef<{ items: GhostSuggestionCandidate[]; sel: number }>({ items: [], sel: -1 });
+  /** Exact line text the dropdown was Esc-dismissed/filled for; recomputes as soon as the text changes. */
+  const dropdownSuppressedForRef = useRef<string | null>(null);
+  const dropdownSuggestionsRef = useRef(dropdownSuggestions);
+  dropdownSuggestionsRef.current = dropdownSuggestions;
+  const dropdownListRef = useRef<HTMLDivElement | null>(null);
   const multilineBufferRef = useRef<string[]>([]);
 
   const [status, setStatus] = useState<PaneStatus>('connecting');
@@ -961,10 +983,22 @@ export const TerminalPane = memo(function TerminalPane({
   const dirtyRef = useRef(false);
   const resyncTimerRef = useRef<number | null>(null);
 
+  const setDropdown = useCallback((items: GhostSuggestionCandidate[], sel: number, query: string) => {
+    dropdownRef.current = { items, sel };
+    setDropdownItems(items);
+    setDropdownSel(sel);
+    setDropdownQuery(query);
+  }, []);
+
   const clearSuggestion = useCallback(() => {
     suggestionRef.current = null;
     setSuggestion(null);
     setGhostPos(null);
+    if (dropdownRef.current.items.length > 0) {
+      dropdownRef.current = { items: [], sel: -1 };
+      setDropdownItems([]);
+      setDropdownSel(-1);
+    }
   }, []);
 
   const recordExecutedCommand = useCallback(
@@ -1010,15 +1044,17 @@ export const TerminalPane = memo(function TerminalPane({
   recordExecutedCommandRef.current = recordExecutedCommand;
 
   const updateSuggestion = useCallback((overrideText?: string) => {
-    if (ghostSuggestionsRef.current === false) {
-      if (suggestionRef.current) {
+    const ghostOn = ghostSuggestionsRef.current !== false;
+    const dropdownOn = dropdownSuggestionsRef.current && !mobileRef.current;
+    if (!ghostOn && !dropdownOn) {
+      if (suggestionRef.current || dropdownRef.current.items.length > 0) {
         clearSuggestion();
       }
       return;
     }
 
     if (termRef.current?.buffer.active.type === 'alternate') {
-      if (suggestionRef.current) {
+      if (suggestionRef.current || dropdownRef.current.items.length > 0) {
         clearSuggestion();
       }
       return;
@@ -1029,36 +1065,57 @@ export const TerminalPane = memo(function TerminalPane({
     const prefix = (overrideText !== undefined ? overrideText : lineRef.current) || '';
 
     if (prefix.trim().length < 2) {
+      dropdownSuppressedForRef.current = null;
       clearSuggestion();
       return;
     }
     // Cursor moved back into the command (←, Home, Ctrl+A...): the text to its right is
-    // already typed, so a ghost suffix would overlap it and accepting would duplicate it.
+    // already typed, so a ghost/dropdown accept would duplicate or clobber it.
     if (!isCursorAtCommandEnd()) {
       clearSuggestion();
       return;
     }
 
-    const match = rankGhostSuggestion(prefix, commandHistoryStore.getEntries(), {
+    const entries = commandHistoryStore.getEntries();
+    const rankContext = {
       hostId: isLocal ? null : hostRef.current.id,
       cwd: cwdKnownRef.current ? cwdRef.current : null,
       prevCommand: lastExecutedRef.current,
       dismissals: commandHistoryStore.getDismissals(),
-    });
+    };
 
-    if (!match) {
-      clearSuggestion();
-      return;
+    // Ghost: single best prefix completion (unchanged semantics).
+    if (ghostOn) {
+      const match = rankGhostSuggestion(prefix, entries, rankContext);
+      if (match) {
+        const next = { full: match.full, suffix: match.suffix, hint: match.hint };
+        suggestionRef.current = next;
+        setSuggestion(next);
+      } else if (suggestionRef.current) {
+        suggestionRef.current = null;
+        setSuggestion(null);
+      }
+    } else if (suggestionRef.current) {
+      suggestionRef.current = null;
+      setSuggestion(null);
     }
 
-    const next = {
-      full: match.full,
-      suffix: match.suffix,
-      hint: match.hint,
-    };
-    suggestionRef.current = next;
-    setSuggestion(next);
-  }, [isLocal, isCursorAtCommandEnd, clearSuggestion]);
+    // Dropdown (desktop only): same ranking, substring matches included, top 6.
+    // Never at password prompts — accepting there would type a command into a secret field.
+    if (
+      dropdownOn &&
+      dropdownSuppressedForRef.current !== prefix &&
+      !isPasswordPromptActive()
+    ) {
+      const items = rankGhostSuggestions(prefix, entries, rankContext, COMMON_SHELL_COMMANDS, {
+        limit: 30,
+        includeSubstring: true,
+      });
+      setDropdown(items, -1, prefix);
+    } else if (dropdownRef.current.items.length > 0) {
+      setDropdown([], -1, prefix);
+    }
+  }, [isLocal, isCursorAtCommandEnd, clearSuggestion, setDropdown, isPasswordPromptActive]);
 
   // After Tab / history navigation / mid-line paste / cursor movement, the real line only
   // exists on screen. Wait for the server echo to land, then re-read it once.
@@ -1141,6 +1198,65 @@ export const TerminalPane = memo(function TerminalPane({
   const updateSuggestionRef = useRef(updateSuggestion);
   updateSuggestionRef.current = updateSuggestion;
 
+  /** Writes raw bytes to the PTY (dropdown accept paths bypass xterm input, like ghost accept). */
+  const writeDropdownData = useCallback((data: string) => {
+    const sid = sessionRef.current;
+    if (!sid) return;
+    smartWriterRef.current?.notifyUserInput(data, true);
+    if (isSerial) {
+      bridge.writeSerial(sid, data);
+    } else if (isLocal) {
+      bridge.writeLocalPty(sid, data);
+    } else {
+      bridge.write(sid, data);
+    }
+  }, [isSerial, isLocal]);
+
+  /** Replaces the current line with `command` (Ctrl+U clears the readline line first) without executing. */
+  const fillDropdownCommand = useCallback((command: string) => {
+    if (!sessionRef.current) return;
+    dropdownSuppressedForRef.current = command;
+    writeDropdownData(`\x15${command}`);
+    lineRef.current = command;
+    setDropdown([], -1, command);
+    updateSuggestionRef.current(command);
+    termRef.current?.focus();
+  }, [writeDropdownData, setDropdown]);
+
+  /**
+   * Replaces the line with `command` and executes it (dropdown Enter). Mirrors the
+   * keystroke Enter path bookkeeping — cd parsing / local cwd sync / history record —
+   * because bridge writes bypass the onData tracker. At a password prompt it only fills.
+   */
+  const executeDropdownCommand = useCallback((command: string) => {
+    if (!sessionRef.current) return;
+    if (isPasswordPromptActive()) {
+      fillDropdownCommand(command);
+      return;
+    }
+    dropdownSuppressedForRef.current = null;
+    writeDropdownData(`\x15${command}\r`);
+    lineRef.current = '';
+    if (isLocal) {
+      window.setTimeout(syncLocalCwd, 150);
+      window.setTimeout(syncLocalCwd, 600);
+    } else {
+      const cdMatch = command.match(/^cd(?:\s+(.*))?$/);
+      if (cdMatch) {
+        const nextPath = resolvePathChange(cwdRef.current, cdMatch[1]);
+        if (nextPath) applyCwd(nextPath);
+      }
+    }
+    recordExecutedCommandRef.current(command);
+    clearSuggestion();
+    termRef.current?.focus();
+  }, [isLocal, writeDropdownData, fillDropdownCommand, clearSuggestion, syncLocalCwd, applyCwd, isPasswordPromptActive]);
+
+  const fillDropdownCommandRef = useRef(fillDropdownCommand);
+  fillDropdownCommandRef.current = fillDropdownCommand;
+  const executeDropdownCommandRef = useRef(executeDropdownCommand);
+  executeDropdownCommandRef.current = executeDropdownCommand;
+
   // Keep ghost suggestions synced across all open panes when history changes (new command, star, delete, clear).
   useEffect(() => {
     void commandHistoryStore.hydrate((limit) => bridge.listCommandHistory(limit));
@@ -1159,7 +1275,7 @@ export const TerminalPane = memo(function TerminalPane({
 
   const updateGhostPos = useCallback(() => {
     // If no suggestion is active, skip measuring and avoid re-renders (fixes H4 render storm)
-    if (!suggestionRef.current) {
+    if (!suggestionRef.current && dropdownRef.current.items.length === 0) {
       setGhostPos((prev) => (prev !== null ? null : prev));
       return;
     }
@@ -1226,15 +1342,23 @@ export const TerminalPane = memo(function TerminalPane({
     });
   }, [isCursorAtCommandEnd]);
 
+  // Keep the keyboard-selected dropdown row visible inside the scrollable list.
   useEffect(() => {
-    if (suggestion) {
+    if (dropdownSel < 0) return;
+    dropdownListRef.current
+      ?.querySelector(`[data-dropdown-index="${dropdownSel}"]`)
+      ?.scrollIntoView({ block: 'nearest' });
+  }, [dropdownSel]);
+
+  useEffect(() => {
+    if (suggestion || dropdownItems.length > 0) {
       updateGhostPos();
       const raf = requestAnimationFrame(updateGhostPos);
       return () => cancelAnimationFrame(raf);
     } else {
       setGhostPos(null);
     }
-  }, [suggestion, updateGhostPos]);
+  }, [suggestion, dropdownItems, updateGhostPos]);
 
 
   const handlePasteClipboard = useCallback(
@@ -2557,6 +2681,56 @@ export const TerminalPane = memo(function TerminalPane({
       }
 
 
+      // Desktop suggestion dropdown (when open it owns ↑/↓/Enter/Tab/Esc; without an explicit
+      // selection Enter/Tab fall through untouched so the typed line and native completion keep working).
+      const dd = dropdownRef.current;
+      if (dd.items.length > 0 && dropdownSuggestionsRef.current && !mobileRef.current) {
+        const ddAction = resolveDropdownSuggestionKeyAction(e, { open: true, hasSelection: dd.sel >= 0 });
+        if (ddAction === 'navigate-down' || ddAction === 'navigate-up') {
+          e.preventDefault();
+          e.stopPropagation();
+          const nextSel =
+            ddAction === 'navigate-down'
+              ? Math.min(dd.sel + 1, dd.items.length - 1)
+              : dd.sel < 0
+                ? dd.items.length - 1
+                : Math.max(dd.sel - 1, 0);
+          dropdownRef.current = { items: dd.items, sel: nextSel };
+          setDropdownSel(nextSel);
+          return false;
+        }
+        if (ddAction === 'accept-execute' || ddAction === 'accept-fill') {
+          const item = dd.items[dd.sel];
+          e.preventDefault();
+          e.stopPropagation();
+          if (item) {
+            if (ddAction === 'accept-execute') executeDropdownCommandRef.current(item.full);
+            else fillDropdownCommandRef.current(item.full);
+          }
+          return false;
+        }
+        if (ddAction === 'dismiss') {
+          e.preventDefault();
+          e.stopPropagation();
+          dropdownSuppressedForRef.current = lineRef.current;
+          // Dismissal learning: the ghost target when present, otherwise the highlighted
+          // (or top) dropdown row — in dropdown-only mode there is no ghost to record.
+          const dismissed =
+            suggestionRef.current?.full ??
+            (dd.sel >= 0 ? dd.items[dd.sel]?.full : dd.items[0]?.full);
+          if (dismissed) {
+            commandHistoryStore.recordDismissal(dismissed, isLocal ? null : hostRef.current.id);
+          }
+          clearSuggestion();
+          return false;
+        }
+        if (e.key === 'ArrowRight' && e.type === 'keydown') {
+          // While the dropdown is open → belongs to the shell (it also breaks the cursor-end
+          // gate, hiding ghost + dropdown) instead of accepting the now-hidden ghost.
+          return true;
+        }
+      }
+
       // Inline ghost autosuggestion key handling:
       // - Unmodified ArrowRight accepts the full suggestion (preventDefault keeps focus in xterm)
       // - Ctrl+ArrowRight accepts just the next word/path segment
@@ -3803,7 +3977,7 @@ export const TerminalPane = memo(function TerminalPane({
         )}
 
         {/* Real-time Inline Ghost Text Autosuggestion (Fish / Zsh / Copilot style) */}
-        {ghostSuggestions !== false && suggestion && ghostPos && (
+        {ghostSuggestions !== false && suggestion && ghostPos && dropdownItems.length === 0 && (
           <div
             onClick={(e) => {
               e.preventDefault();
@@ -3837,6 +4011,79 @@ export const TerminalPane = memo(function TerminalPane({
             title={suggestion.hint ? `${suggestion.hint} — tap to complete (→ full · Ctrl+→ word)` : 'Tap to complete (→ full · Ctrl+→ word)'}
           >
             {suggestion.suffix.replace(/ /g, '\u00A0')}
+          </div>
+        )}
+
+        {/* Desktop suggestion dropdown (Termius-style ranked list; same engine as the ghost) */}
+        {dropdownSuggestions && !mobile && dropdownItems.length > 0 && ghostPos && (
+          <div
+            ref={dropdownListRef}
+            onWheel={(e) => e.stopPropagation()}
+            style={{
+              position: 'absolute',
+              left: `max(8px, min(${ghostPos.x}px, calc(100% - 488px)))`,
+              top: `${ghostPos.y + ghostPos.cellHeight + 2}px`,
+              width: '480px',
+              maxWidth: 'calc(100% - 16px)',
+              maxHeight: '176px',
+              overflowY: 'auto',
+              zIndex: 30,
+              fontFamily: resolveTerminalFontFamily(fontFamily, customFontFamily),
+              fontSize: `${fontSize}px`,
+              background: withAlpha(theme.xterm.background || '#0b1220', 'E6'),
+              borderColor: withAlpha(theme.accent || '#22d3ee', '33'),
+              color: theme.xterm.foreground,
+            }}
+            className="select-none overflow-x-hidden rounded-lg border py-1 shadow-2xl shadow-black/60 backdrop-blur-sm"
+            title="↑↓ navigate · Enter run selected · Tab fill line · Esc dismiss"
+          >
+            {dropdownItems.map((item, idx) => {
+              const matchEnd = item.matchIndex + dropdownQuery.length;
+              const selected = idx === dropdownSel;
+              return (
+                <button
+                  key={`${item.full}\0${idx}`}
+                  type="button"
+                  data-dropdown-index={idx}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    fillDropdownCommand(item.full);
+                  }}
+                  onMouseEnter={() => {
+                    dropdownRef.current = { items: dropdownItems, sel: idx };
+                    setDropdownSel(idx);
+                  }}
+                  style={selected ? { background: withAlpha(theme.accent || '#22d3ee', '26') } : undefined}
+                  className="flex h-7 w-full items-center gap-2 px-2.5 text-left transition-colors"
+                >
+                  {item.source === 'history' ? (
+                    <History
+                      className="h-3.5 w-3.5 shrink-0"
+                      style={{ color: theme.xterm.foreground, opacity: 0.45 }}
+                    />
+                  ) : (
+                    <Zap
+                      className="h-3.5 w-3.5 shrink-0"
+                      style={{ color: theme.accent || '#22d3ee', opacity: 0.8 }}
+                    />
+                  )}
+                  <span className="min-w-0 flex-1 truncate" style={{ whiteSpace: 'pre' }}>
+                    {item.full.slice(0, item.matchIndex)}
+                    <span className="font-semibold" style={{ color: theme.accent || '#22d3ee' }}>
+                      {item.full.slice(item.matchIndex, matchEnd)}
+                    </span>
+                    {item.full.slice(matchEnd)}
+                  </span>
+                  <span
+                    className="max-w-[170px] shrink-0 truncate text-[10px]"
+                    style={{ color: theme.xterm.foreground, opacity: 0.45 }}
+                  >
+                    {item.hint}
+                  </span>
+                </button>
+              );
+            })}
           </div>
         )}
       </div>

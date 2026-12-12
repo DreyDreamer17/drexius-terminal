@@ -282,8 +282,55 @@ export function dismissalPenalty(dismissal: GhostDismissal | undefined, nowMs: n
   return raw * Math.pow(0.5, ageHours / 24);
 }
 
+export type GhostMatchKind = 'prefix' | 'word' | 'substring';
+
+/** One ranked dropdown candidate (extends the ghost match with score + where it matched). */
+export interface GhostSuggestionCandidate extends GhostSuggestionMatch {
+  score: number;
+  matchIndex: number;
+  matchKind: GhostMatchKind;
+}
+
+interface ScoredGhostCandidate {
+  entry: CommandHistoryItem | null;
+  command: string;
+  score: number;
+  matchIndex: number;
+  matchKind: GhostMatchKind;
+  followsPrev: boolean;
+  order: number;
+}
+
+/** Classifies a substring hit: at the start, at a word boundary, or mid-word. */
+function classifyMatch(cmd: string, matchIndex: number): GhostMatchKind {
+  if (matchIndex === 0) return 'prefix';
+  return /[\s/=:]/.test(cmd[matchIndex - 1]) ? 'word' : 'substring';
+}
+
+function kindFactor(kind: GhostMatchKind): number {
+  return kind === 'prefix' ? 1 : kind === 'word' ? 0.82 : 0.65;
+}
+
+function buildGhostHint(entry: CommandHistoryItem, nowMs: number, followsPrev: boolean): string {
+  const runs = Math.max(1, entry.runCount ?? 1);
+  const ageMs = Math.max(0, nowMs - normalizeHistoryTimestampMs(entry.executedAt));
+  const bits: string[] = [];
+  if (entry.starred) bits.push('starred');
+  bits.push(`ran ${runs}× · ${formatGhostAge(ageMs)}`);
+  const entryCwd = normalizeKnownCwd(entry.cwd);
+  if (entryCwd) {
+    const segs = pathSegments(entryCwd);
+    bits.push(`in ${segs[segs.length - 1] ?? entryCwd}`);
+  }
+  if (followsPrev && entry.prevCommand) {
+    const prev = entry.prevCommand.trim();
+    bits.push(`follows ${prev.length > 32 ? `${prev.slice(0, 32)}…` : prev}`);
+  }
+  return bits.join(' · ');
+}
+
 /**
- * Selects the best inline ghost suggestion for `prefix`.
+ * Scores every history entry matching `prefix` and returns candidates best-first.
  *
  * Scoring is multiplicative: a frecency base (recency decay + frequency) scaled by a
  * context factor, so strong frecency can occasionally overcome weaker context instead
@@ -292,16 +339,15 @@ export function dismissalPenalty(dismissal: GhostDismissal | undefined, nowMs: n
  *   · sibling CWDs sharing ≥2 leading segments ×1.08 more · other-host exact CWD ×1.15
  *   · starred ×1.5 · follows the pane's previous command ×1.35
  * Explicit Esc-dismissals subtract a decaying penalty. A cwd of '~' is "unknown" and
- * earns no CWD factor. Fallback: built-in `COMMON_SHELL_COMMANDS`.
+ * earns no CWD factor. With `includeSubstring`, mid-command matches are kept at a
+ * discount (word-boundary ×0.82, mid-word ×0.65) for the dropdown list.
  */
-export function rankGhostSuggestion(
+function collectGhostCandidates(
   prefix: string,
   entries: readonly CommandHistoryItem[],
-  context: GhostRankContext = {},
-  fallbackCommands: readonly string[] = COMMON_SHELL_COMMANDS,
-): GhostSuggestionMatch | null {
-  if (!prefix || prefix.trim().length < 2) return null;
-
+  context: GhostRankContext,
+  includeSubstring: boolean,
+): ScoredGhostCandidate[] {
   const prefixLower = prefix.toLowerCase();
   const targetHost = context.hostId ?? null;
   const targetCwd = normalizeKnownCwd(context.cwd);
@@ -309,15 +355,16 @@ export function rankGhostSuggestion(
   const nowMs = context.nowMs ?? Date.now();
   const prevCommand = context.prevCommand?.trim() ?? '';
 
-  let bestEntry: CommandHistoryItem | null = null;
-  let bestScore = -1;
-  let bestFollowsPrev = false;
+  const scored: ScoredGhostCandidate[] = [];
 
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i];
     const cmd = entry.command;
     if (!cmd || cmd.length <= prefix.length) continue;
-    if (!cmd.toLowerCase().startsWith(prefixLower)) continue;
+    const matchIndex = cmd.toLowerCase().indexOf(prefixLower);
+    if (matchIndex < 0) continue;
+    if (!includeSubstring && matchIndex > 0) continue;
+    const matchKind = classifyMatch(cmd, matchIndex);
 
     const entryHost = entry.hostId ?? null;
     const sameHost = entryHost === targetHost;
@@ -357,6 +404,7 @@ export function rankGhostSuggestion(
     const followsPrev =
       prevCommand.length > 0 && !!entry.prevCommand && entry.prevCommand.trim() === prevCommand;
     if (followsPrev) factor *= 1.35;
+    factor *= kindFactor(matchKind);
 
     const base = 10 + recencyScore + freqScore + caseBoost;
     const penalty = dismissalPenalty(
@@ -365,33 +413,50 @@ export function rankGhostSuggestion(
     );
     const score = base * factor - penalty;
 
-    if (score > bestScore) {
-      bestScore = score;
-      bestEntry = entry;
-      bestFollowsPrev = followsPrev;
-    }
+    scored.push({ entry, command: cmd, score, matchIndex, matchKind, followsPrev, order: i });
   }
 
-  if (bestEntry) {
-    const runs = Math.max(1, bestEntry.runCount ?? 1);
-    const ageMs = Math.max(0, nowMs - normalizeHistoryTimestampMs(bestEntry.executedAt));
-    const bits: string[] = [];
-    if (bestEntry.starred) bits.push('starred');
-    bits.push(`ran ${runs}× · ${formatGhostAge(ageMs)}`);
-    const entryCwd = normalizeKnownCwd(bestEntry.cwd);
-    if (entryCwd) {
-      const segs = pathSegments(entryCwd);
-      bits.push(`in ${segs[segs.length - 1] ?? entryCwd}`);
-    }
-    if (bestFollowsPrev && bestEntry.prevCommand) {
-      const prev = bestEntry.prevCommand.trim();
-      bits.push(`follows ${prev.length > 32 ? `${prev.slice(0, 32)}…` : prev}`);
-    }
+  scored.sort((a, b) => b.score - a.score || a.order - b.order);
+  return scored;
+}
+
+function toGhostCandidate(prefix: string, c: ScoredGhostCandidate, nowMs: number): GhostSuggestionCandidate {
+  return {
+    full: c.command,
+    suffix: c.matchIndex === 0 ? c.command.slice(prefix.length) : '',
+    source: c.entry ? 'history' : 'builtin',
+    hint: c.entry ? buildGhostHint(c.entry, nowMs, c.followsPrev) : 'common command',
+    score: c.score,
+    matchIndex: c.matchIndex,
+    matchKind: c.matchKind,
+  };
+}
+
+/**
+ * Selects the single best inline ghost suggestion for `prefix` (prefix matches only,
+ * built-in commands as fallback), exactly as before the dropdown list existed.
+ */
+export function rankGhostSuggestion(
+  prefix: string,
+  entries: readonly CommandHistoryItem[],
+  context: GhostRankContext = {},
+  fallbackCommands: readonly string[] = COMMON_SHELL_COMMANDS,
+): GhostSuggestionMatch | null {
+  if (!prefix || prefix.trim().length < 2) return null;
+
+  const prefixLower = prefix.toLowerCase();
+  const nowMs = context.nowMs ?? Date.now();
+  const candidates = collectGhostCandidates(prefix, entries, context, false);
+
+  // Preserve the historical argmax floor: a candidate whose dismissal penalty drives
+  // its score to ≤ -1 is treated as no match (falls through to built-ins), not shown.
+  const best = candidates.find((c) => c.score > -1);
+  if (best) {
     return {
-      full: bestEntry.command,
-      suffix: bestEntry.command.slice(prefix.length),
+      full: best.command,
+      suffix: best.command.slice(prefix.length),
       source: 'history',
-      hint: bits.join(' · '),
+      hint: buildGhostHint(best.entry as CommandHistoryItem, nowMs, best.followsPrev),
     };
   }
 
@@ -418,6 +483,77 @@ export function rankGhostSuggestion(
   }
 
   return null;
+}
+
+export interface GhostSuggestionListOptions {
+  /** Max candidates returned (default 6). */
+  limit?: number;
+  /** Also match substrings anywhere in the command (dropdown mode). Default false = prefix only. */
+  includeSubstring?: boolean;
+}
+
+/**
+ * Ranked candidate list for the desktop dropdown, using the same scoring as the ghost
+ * suggestion. With `includeSubstring` (dropdown mode), built-in commands are scored
+ * into the same list (base weight only, no context) and duplicates collapse to the
+ * best-scoring occurrence of each command string. Without it, this is the prefix-only
+ * history ranking, with built-ins used only when history has no match.
+ */
+export function rankGhostSuggestions(
+  prefix: string,
+  entries: readonly CommandHistoryItem[],
+  context: GhostRankContext = {},
+  fallbackCommands: readonly string[] = COMMON_SHELL_COMMANDS,
+  options: GhostSuggestionListOptions = {},
+): GhostSuggestionCandidate[] {
+  if (!prefix || prefix.trim().length < 2) return [];
+
+  const limit = Math.max(1, options.limit ?? 6);
+  const includeSubstring = options.includeSubstring ?? false;
+  const nowMs = context.nowMs ?? Date.now();
+  const prefixLower = prefix.toLowerCase();
+  const targetHost = context.hostId ?? null;
+
+  let candidates = collectGhostCandidates(prefix, entries, context, includeSubstring);
+
+  if (includeSubstring) {
+    for (let j = 0; j < fallbackCommands.length; j++) {
+      const cmd = fallbackCommands[j];
+      if (!cmd || cmd.length <= prefix.length) continue;
+      const matchIndex = cmd.toLowerCase().indexOf(prefixLower);
+      if (matchIndex < 0) continue;
+      const matchKind = classifyMatch(cmd, matchIndex);
+      const caseBoost = cmd.startsWith(prefix) ? 5 : 0;
+      const penalty = dismissalPenalty(
+        context.dismissals?.get(dismissalKey(targetHost, cmd)),
+        nowMs,
+      );
+      candidates.push({
+        entry: null,
+        command: cmd,
+        score: (10 + caseBoost) * kindFactor(matchKind) - penalty,
+        matchIndex,
+        matchKind,
+        followsPrev: false,
+        order: 1_000_000 + j,
+      });
+    }
+    candidates.sort((a, b) => b.score - a.score || a.order - b.order);
+  } else if (candidates.length === 0) {
+    const only = rankGhostSuggestion(prefix, entries, context, fallbackCommands);
+    return only ? [{ ...only, score: 0, matchIndex: 0, matchKind: 'prefix' }] : [];
+  }
+
+  // Deduplicate by command string, keeping the best-scoring occurrence.
+  const seen = new Set<string>();
+  const deduped: ScoredGhostCandidate[] = [];
+  for (const c of candidates) {
+    if (seen.has(c.command)) continue;
+    seen.add(c.command);
+    deduped.push(c);
+    if (deduped.length >= limit) break;
+  }
+  return deduped.map((c) => toGhostCandidate(prefix, c, nowMs));
 }
 
 const MAX_STORE_UNSTARRED = 1000;

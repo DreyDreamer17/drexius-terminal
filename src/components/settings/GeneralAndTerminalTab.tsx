@@ -7,6 +7,7 @@ import {
   History,
   Keyboard,
   KeyRound,
+  List,
   Lock,
   Network,
   Palette,
@@ -50,6 +51,10 @@ export function GeneralAndTerminalTab({
 }: GeneralAndTerminalTabProps) {
   const updatePref = <K extends keyof UiPreferences>(key: K, val: UiPreferences[K]) => {
     onUiPrefsChange({ ...uiPrefs, [key]: val });
+  };
+
+  const updatePrefs = (patch: Partial<UiPreferences>) => {
+    onUiPrefsChange({ ...uiPrefs, ...patch });
   };
 
   const resetUiPrefsToDefault = () => {
@@ -856,7 +861,13 @@ export function GeneralAndTerminalTab({
           <div className="space-y-1.5 sm:col-span-2">
             <label className="text-xs font-medium text-slate-300">Ghost Text Autosuggestions</label>
             <div
-              onClick={() => updatePref('ghostSuggestions', !uiPrefs.ghostSuggestions)}
+              onClick={() =>
+                updatePrefs({
+                  ghostSuggestions: !uiPrefs.ghostSuggestions,
+                  // Ghost and dropdown are mutually exclusive (→ accept conflicts with an open list).
+                  ...(!uiPrefs.ghostSuggestions ? { dropdownSuggestions: false } : {}),
+                })
+              }
               className={cn(
                 'flex items-center justify-between gap-3.5 rounded-xl border p-3.5 cursor-pointer transition select-none',
                 uiPrefs.ghostSuggestions
@@ -878,12 +889,56 @@ export function GeneralAndTerminalTab({
                   <p className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">
                     Display Fish/Zsh-style inline command completions ranked by host, directory, and frequency (press →
                     or tap for full command, Ctrl+→ for next word; Tab always uses your shell&apos;s native completion).
+                    Mutually exclusive with the dropdown below — enabling one turns the other off.
                   </p>
                 </div>
               </div>
               <ToggleSwitch
                 checked={uiPrefs.ghostSuggestions}
-                onChange={(val) => updatePref('ghostSuggestions', val)}
+                onChange={(val) =>
+                  updatePrefs({ ghostSuggestions: val, ...(val ? { dropdownSuggestions: false } : {}) })
+                }
+                accentColor={accentColor}
+              />
+            </div>
+            <div
+              onClick={() =>
+                updatePrefs({
+                  dropdownSuggestions: !uiPrefs.dropdownSuggestions,
+                  // Ghost and dropdown are mutually exclusive (→ accept conflicts with an open list).
+                  ...(!uiPrefs.dropdownSuggestions ? { ghostSuggestions: false } : {}),
+                })
+              }
+              className={cn(
+                'flex items-center justify-between gap-3.5 rounded-xl border p-3.5 cursor-pointer transition select-none',
+                uiPrefs.dropdownSuggestions
+                  ? 'border-white/15 bg-white/[0.04] hover:bg-white/[0.06] hover:border-white/20'
+                  : 'border-white/5 bg-white/[0.015] hover:bg-white/[0.03] opacity-65 hover:opacity-85'
+              )}
+            >
+              <div className="flex items-start gap-3 min-w-0 flex-1">
+                <div
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg mt-0.5 transition"
+                  style={{
+                    backgroundColor: uiPrefs.dropdownSuggestions ? `${accentColor}18` : 'rgba(255,255,255,0.03)',
+                  }}
+                >
+                  <List className="h-4 w-4 text-cyan-400" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-semibold text-white">Suggestion Dropdown (Desktop)</div>
+                  <p className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">
+                    Ranked list under the prompt, updated as you type — ↑/↓ to navigate, Enter runs the
+                    selection, Tab fills the line. Matches anywhere in the command, not just the start. Mutually
+                    exclusive with ghost suggestions above; no effect on mobile.
+                  </p>
+                </div>
+              </div>
+              <ToggleSwitch
+                checked={uiPrefs.dropdownSuggestions}
+                onChange={(val) =>
+                  updatePrefs({ dropdownSuggestions: val, ...(val ? { ghostSuggestions: false } : {}) })
+                }
                 accentColor={accentColor}
               />
             </div>

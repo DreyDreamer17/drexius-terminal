@@ -4,6 +4,7 @@ import {
   accessoryKeys,
   isTerminalModifierKey,
   modifiedTerminalInput,
+  resolveDropdownSuggestionKeyAction,
   resolveGhostAccessoryAction,
   resolveGhostSuggestionKeyAction,
   deduplicateMobileInput,
@@ -536,6 +537,51 @@ test('mobile accessory ghost suggestion action accepts only on unmodified Right 
   for (const seq of ['\x1b', '\x1b[A', '\x1b[B', '\x1b[D', '\x1bOA', '\x1b[H', '\x1b[F']) {
     assert.equal(resolveGhostAccessoryAction(seq, true, none), 'dismiss-passthrough');
   }
+});
+
+test('dropdown suggestion key resolution navigates and only hijacks Enter/Tab after explicit selection', () => {
+  const keyEvent = (key, overrides = {}) => ({
+    key,
+    type: 'keydown',
+    ctrlKey: false,
+    altKey: false,
+    metaKey: false,
+    shiftKey: false,
+    ...overrides,
+  });
+  const open = { open: true, hasSelection: false };
+  const selected = { open: true, hasSelection: true };
+  const closed = { open: false, hasSelection: false };
+
+  // Closed dropdown never intercepts anything
+  for (const key of ['ArrowDown', 'ArrowUp', 'Enter', 'Tab', 'Escape']) {
+    assert.equal(resolveDropdownSuggestionKeyAction(keyEvent(key), closed), 'passthrough');
+  }
+  // Keyup never acts
+  assert.equal(resolveDropdownSuggestionKeyAction(keyEvent('ArrowDown', { type: 'keyup' }), open), 'passthrough');
+
+  // Navigation needs unmodified arrows; Shift+Tab navigates up
+  assert.equal(resolveDropdownSuggestionKeyAction(keyEvent('ArrowDown'), open), 'navigate-down');
+  assert.equal(resolveDropdownSuggestionKeyAction(keyEvent('ArrowUp'), open), 'navigate-up');
+  assert.equal(resolveDropdownSuggestionKeyAction(keyEvent('Tab', { shiftKey: true }), open), 'navigate-up');
+  assert.equal(resolveDropdownSuggestionKeyAction(keyEvent('ArrowDown', { ctrlKey: true }), open), 'passthrough');
+  assert.equal(resolveDropdownSuggestionKeyAction(keyEvent('ArrowDown', { shiftKey: true }), open), 'passthrough');
+
+  // Enter/Tab pass through until the user explicitly navigates to a selection
+  assert.equal(resolveDropdownSuggestionKeyAction(keyEvent('Enter'), open), 'passthrough');
+  assert.equal(resolveDropdownSuggestionKeyAction(keyEvent('Tab'), open), 'passthrough');
+  assert.equal(resolveDropdownSuggestionKeyAction(keyEvent('Enter'), selected), 'accept-execute');
+  assert.equal(resolveDropdownSuggestionKeyAction(keyEvent('Tab'), selected), 'accept-fill');
+  assert.equal(resolveDropdownSuggestionKeyAction(keyEvent('Enter', { ctrlKey: true }), selected), 'passthrough');
+
+  // Escape dismisses (consumed) whenever open, even without a selection
+  assert.equal(resolveDropdownSuggestionKeyAction(keyEvent('Escape'), open), 'dismiss');
+  assert.equal(resolveDropdownSuggestionKeyAction(keyEvent('Escape'), selected), 'dismiss');
+  assert.equal(resolveDropdownSuggestionKeyAction(keyEvent('Escape', { shiftKey: true }), open), 'passthrough');
+
+  // Other keys (typing, Right Arrow ghost-accept) are the caller's business
+  assert.equal(resolveDropdownSuggestionKeyAction(keyEvent('ArrowRight'), open), 'passthrough');
+  assert.equal(resolveDropdownSuggestionKeyAction(keyEvent('g'), open), 'passthrough');
 });
 
 test('mobile IME deduplication prevents number/symbol + letter token duplication (7t, 77t, 56y, mt5-terminal, stev-4-pc)', () => {

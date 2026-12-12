@@ -184,6 +184,42 @@ export function resolveGhostAccessoryAction(
   return 'passthrough';
 }
 
+export type DropdownSuggestionKeyAction =
+  | 'navigate-down'
+  | 'navigate-up'
+  | 'accept-execute'
+  | 'accept-fill'
+  | 'dismiss'
+  | 'passthrough';
+
+/**
+ * Decides how a desktop keyboard event interacts with an open suggestion dropdown.
+ * - Unmodified ↑/↓ (and Shift+Tab) navigate; selection starts unset (-1) until navigated.
+ * - Enter accepts the selected command and executes it; Tab accepts into the line only.
+ *   Without an explicit selection both pass through (Enter runs the typed line, Tab is
+ *   native shell completion) so an untouched dropdown never hijacks either key.
+ * - Unmodified Escape dismisses (consumed). Everything else passes through.
+ */
+export function resolveDropdownSuggestionKeyAction(
+  event: Pick<KeyboardEvent, 'key' | 'type' | 'ctrlKey' | 'altKey' | 'metaKey' | 'shiftKey'>,
+  state: { open: boolean; hasSelection: boolean },
+): DropdownSuggestionKeyAction {
+  if (!state.open || event.type !== 'keydown') return 'passthrough';
+
+  const plain = !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey;
+
+  if (event.key === 'ArrowDown' && plain) return 'navigate-down';
+  if (event.key === 'ArrowUp' && plain) return 'navigate-up';
+  if (event.key === 'Tab' && event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey) {
+    return 'navigate-up';
+  }
+  if (event.key === 'Enter' && plain) return state.hasSelection ? 'accept-execute' : 'passthrough';
+  if (event.key === 'Tab' && plain) return state.hasSelection ? 'accept-fill' : 'passthrough';
+  if (event.key === 'Escape' && plain) return 'dismiss';
+
+  return 'passthrough';
+}
+
 export const accessoryKeys = [
   ['ESC', '\x1b'], ['TAB', '\t'], ['↑', '\x1b[A'], ['↓', '\x1b[B'],
   ['←', '\x1b[D'], ['→', '\x1b[C'], ['|', '|'], ['/', '/'], ['~', '~'], ['-', '-'],

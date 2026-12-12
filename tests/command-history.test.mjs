@@ -10,6 +10,7 @@ import {
   looksSensitiveCommand,
   normalizeHistoryTimestampMs,
   rankGhostSuggestion,
+  rankGhostSuggestions,
   stripShellPrompt,
 } from '../src/lib/commandHistory.ts';
 
@@ -255,6 +256,106 @@ test('rankGhostSuggestion: sequence bonus favors commands that followed the prev
   assert.ok(withSeq.hint.includes('follows docker compose up -d'));
   const withoutSeq = rankGhostSuggestion('docker compose ', entries, { hostId: 'h1', cwd: '/srv/app', nowMs });
   assert.equal(withoutSeq.full, 'docker compose build');
+});
+
+test('rankGhostSuggestions (dropdown mode): substring matches rank below prefix matches at equal frecency', () => {
+  const nowMs = 1_750_000_000_000;
+  const nowSec = Math.floor(nowMs / 1000);
+  const mk = (command, over = {}) => ({
+    id: command, hostId: 'h1', hostLabel: 'H1', command, cwd: '/repo',
+    executedAt: nowSec - 3600, starred: false, runCount: 1, ...over,
+  });
+  const ctx = { hostId: 'h1', cwd: '/repo', nowMs };
+  const list = rankGhostSuggestions('gi', [
+    mk('freebuff login'),
+    mk('curl -O- https://githubusercontent'),
+    mk('git status'),
+  ], ctx, undefined, { includeSubstring: true, limit: 6 });
+  // Termius-screenshot shape: prefix > word-boundary > mid-word at equal frecency.
+  // (Built-ins merge in below the history hits, filling the list to the limit.)
+  assert.deepEqual(list.slice(0, 3).map((c) => c.full), ['git status', 'curl -O- https://githubusercontent', 'freebuff login']);
+  assert.deepEqual(list.slice(0, 3).map((c) => c.matchKind), ['prefix', 'word', 'substring']);
+  assert.ok(list.slice(3).every((c) => c.source === 'builtin'));
+  assert.ok(list[1].matchIndex > 0 && list[2].matchIndex > 0);
+  assert.equal(list[0].suffix, 't status');
+  assert.equal(list[1].suffix, '');
+});
+
+test('rankGhostSuggestions (dropdown mode): a fresh substring match can outrank a stale prefix match', () => {
+  const nowMs = 1_750_000_000_000;
+  const nowSec = Math.floor(nowMs / 1000);
+  const mk = (command, over = {}) => ({
+    id: command, hostId: 'h1', hostLabel: 'H1', command, cwd: '/repo',
+    executedAt: nowSec - 3600, starred: false, runCount: 1, ...over,
+  });
+  const list = rankGhostSuggestions('gi', [
+    mk('git status', { executedAt: nowSec - 10 * 86400 }),
+    mk('freebuff login', { executedAt: nowSec - 60 }),
+  ], { hostId: 'h1', cwd: '/repo', nowMs }, undefined, { includeSubstring: true });
+  assert.equal(list[0].full, 'freebuff login');
+  assert.equal(list[0].matchKind, 'substring');
+});
+
+test('rankGhostSuggestions (dropdown mode): dedupes by command, respects limit, merges builtins', () => {
+  const nowMs = 1_750_000_000_000;
+  const nowSec = Math.floor(nowMs / 1000);
+  const mk = (command, over = {}) => ({
+    id: command, hostId: 'h1', hostLabel: 'H1', command, cwd: '/repo',
+    executedAt: nowSec - 3600, starred: false, runCount: 1, ...over,
+  });
+  const ctx = { hostId: 'h1', cwd: '/repo', nowMs };
+
+  // Same command on two hosts collapses to one row scored by the better occurrence.
+  const dup = rankGhostSuggestions('gi', [
+    mk('git status', { hostId: 'other', executedAt: nowSec - 86400, runCount: 2 }),
+    mk('git status', { executedAt: nowSec - 120, runCount: 9 }),
+  ], ctx, undefined, { includeSubstring: true });
+  assert.equal(dup.filter((c) => c.full === 'git status').length, 1);
+  assert.ok(dup[0].hint.startsWith('ran 9×'));
+
+  // Limit keeps the newest (equal everything else -> recency order here).
+  const many = rankGhostSuggestions('git ', [
+    mk('git add .', { executedAt: nowSec - 8000 }),
+    mk('git commit -m x', { executedAt: nowSec - 5000 }),
+    mk('git push origin main', { executedAt: nowSec - 2000 }),
+    mk('git status', { executedAt: nowSec - 100 }),
+  ], ctx, undefined, { includeSubstring: true, limit: 2 });
+  assert.deepEqual(many.map((c) => c.full), ['git status', 'git push origin main']);
+
+  // Builtins participate in substring mode with word-boundary matching.
+  const builtins = rankGhostSuggestions('status', [], ctx, undefined, { includeSubstring: true });
+  assert.ok(builtins.some((c) => c.full === 'git status' && c.source === 'builtin' && c.matchKind === 'word'));
+
+  // Gates: <2 chars and exact-length commands yield nothing from history.
+  assert.deepEqual(rankGhostSuggestions('g', [mk('git status')], ctx, undefined, { includeSubstring: true }), []);
+  const exact = rankGhostSuggestions('gi', [mk('gi')], ctx, undefined, { includeSubstring: true });
+  assert.ok(!exact.some((c) => c.full === 'gi'));
+});
+
+test('rankGhostSuggestion (ghost) stays prefix-only even when a fresher substring match exists', () => {
+  const nowMs = 1_750_000_000_000;
+  const nowSec = Math.floor(nowMs / 1000);
+  const entries = [{
+    id: 'x', hostId: 'h1', hostLabel: 'H1', command: 'freebuff login', cwd: '/repo',
+    executedAt: nowSec - 60, starred: false, runCount: 1,
+  }];
+  const ghost = rankGhostSuggestion('gi', entries, { hostId: 'h1', cwd: '/repo', nowMs });
+  // No prefix history match -> built-in fallback, never the mid-word history hit.
+  assert.equal(ghost.full, 'git status');
+  assert.equal(ghost.source, 'builtin');
+});
+
+test('rankGhostSuggestion: a sole candidate crushed by dismissal penalty falls through to built-ins', () => {
+  const nowMs = 1_750_000_000_000;
+  const nowSec = Math.floor(nowMs / 1000);
+  const entries = [{
+    id: 'x', hostId: 'h1', hostLabel: 'H1', command: 'git stash', cwd: '/elsewhere',
+    executedAt: nowSec - 90 * 86400, starred: false, runCount: 1,
+  }];
+  const dismissals = new Map([[dismissalKey('h1', 'git stash'), { count: 4, lastAtMs: nowMs }]]);
+  const ghost = rankGhostSuggestion('gi', entries, { hostId: 'h1', cwd: '/repo', nowMs, dismissals });
+  assert.equal(ghost.full, 'git status');
+  assert.equal(ghost.source, 'builtin');
 });
 
 test('CommandHistoryStore records dismissals and preserves prevCommand on bump', () => {

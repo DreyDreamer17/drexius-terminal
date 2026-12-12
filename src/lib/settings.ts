@@ -172,6 +172,8 @@ export interface UiPreferences {
   confirmClosePane: boolean;
   defaultLocalShell: string;
   ghostSuggestions: boolean;
+  /** Termius-style ranked suggestion dropdown under the prompt (desktop only; mutually exclusive with ghostSuggestions). */
+  dropdownSuggestions: boolean;
   copyOnSelect: boolean;
   rightClickPaste: boolean;
   /** macOS Option key as Meta/Alt (`both` = both Option keys send ESC+key, `left`/`right` keeps the opposite key for macOS symbols, `off` = native macOS symbols). */
@@ -215,6 +217,7 @@ export const DEFAULT_UI_PREFERENCES: UiPreferences = {
   confirmClosePane: true,
   defaultLocalShell: '',
   ghostSuggestions: true,
+  dropdownSuggestions: false,
   copyOnSelect: false,
   rightClickPaste: false,
   optionAsMeta: 'both',
@@ -518,6 +521,11 @@ export function loadUiPreferences(): UiPreferences {
     const parsed = JSON.parse(raw);
     const merged = { ...DEFAULT_UI_PREFERENCES, ...parsed };
     merged.optionAsMeta = normalizeOptionAsMetaMode(merged.optionAsMeta);
+    // Ghost suggestions and the suggestion dropdown are mutually exclusive (the dropdown
+    // would suppress the ghost's → accept). If a stored state somehow has both on, ghost wins.
+    if (merged.ghostSuggestions && merged.dropdownSuggestions) {
+      merged.dropdownSuggestions = false;
+    }
     return merged;
   } catch {
     return { ...DEFAULT_UI_PREFERENCES };
