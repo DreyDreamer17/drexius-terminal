@@ -5,6 +5,7 @@ import {
   isTerminalModifierKey,
   modifiedTerminalInput,
   resolveDropdownSuggestionKeyAction,
+  computeSuggestionDropdownPlacement,
   resolveGhostAccessoryAction,
   resolveGhostSuggestionKeyAction,
   deduplicateMobileInput,
@@ -387,7 +388,7 @@ export const TerminalPane = memo(function TerminalPane({
 }: Props) {
   const elRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
-  const [ghostPos, setGhostPos] = useState<{ x: number; y: number; cellHeight: number } | null>(null);
+  const [ghostPos, setGhostPos] = useState<{ x: number; y: number; cellHeight: number; containerHeight: number } | null>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const searchRef = useRef<SearchAddon | null>(null);
@@ -1332,13 +1333,16 @@ export const TerminalPane = memo(function TerminalPane({
 
     const x = Math.round(screenRect.left - containerRect.left + cursorX * cellWidth);
     const y = Math.round(screenRect.top - containerRect.top + cursorY * cellHeight);
+    // The dropdown needs the container's full height to decide whether it can
+    // open below the cursor line or must flip above it (bottom-edge prompts).
+    const containerHeight = Math.round(containerRect.height);
 
-    // Only set new state if coordinates or cellHeight actually changed
+    // Only set new state if coordinates, cellHeight or container height changed
     setGhostPos((prev) => {
-      if (prev && prev.x === x && prev.y === y && prev.cellHeight === cellHeight) {
+      if (prev && prev.x === x && prev.y === y && prev.cellHeight === cellHeight && prev.containerHeight === containerHeight) {
         return prev;
       }
-      return { x, y, cellHeight };
+      return { x, y, cellHeight, containerHeight };
     });
   }, [isCursorAtCommandEnd]);
 
@@ -3494,6 +3498,17 @@ export const TerminalPane = memo(function TerminalPane({
     overlayZIndex: 0,
   });
 
+  // The suggestion dropdown flips above the cursor line when the list would
+  // be clipped by the container's bottom edge (prompt on the last row).
+  const dropdownPlacement = ghostPos && dropdownItems.length > 0
+    ? computeSuggestionDropdownPlacement({
+        cursorY: ghostPos.y,
+        cellHeight: ghostPos.cellHeight,
+        containerHeight: ghostPos.containerHeight,
+        itemCount: dropdownItems.length,
+      })
+    : null;
+
   return (
     <div
       onMouseDown={onFocus}
@@ -4015,17 +4030,17 @@ export const TerminalPane = memo(function TerminalPane({
         )}
 
         {/* Desktop suggestion dropdown (Termius-style ranked list; same engine as the ghost) */}
-        {dropdownSuggestions && !mobile && dropdownItems.length > 0 && ghostPos && (
+        {dropdownSuggestions && !mobile && dropdownItems.length > 0 && ghostPos && dropdownPlacement && (
           <div
             ref={dropdownListRef}
             onWheel={(e) => e.stopPropagation()}
             style={{
               position: 'absolute',
               left: `max(8px, min(${ghostPos.x}px, calc(100% - 488px)))`,
-              top: `${ghostPos.y + ghostPos.cellHeight + 2}px`,
+              top: `${dropdownPlacement.top}px`,
               width: '480px',
               maxWidth: 'calc(100% - 16px)',
-              maxHeight: '176px',
+              maxHeight: `${dropdownPlacement.maxHeight}px`,
               overflowY: 'auto',
               zIndex: 30,
               fontFamily: resolveTerminalFontFamily(fontFamily, customFontFamily),

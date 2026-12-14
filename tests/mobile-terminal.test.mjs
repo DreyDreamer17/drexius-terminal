@@ -5,6 +5,7 @@ import {
   isTerminalModifierKey,
   modifiedTerminalInput,
   resolveDropdownSuggestionKeyAction,
+  computeSuggestionDropdownPlacement,
   resolveGhostAccessoryAction,
   resolveGhostSuggestionKeyAction,
   deduplicateMobileInput,
@@ -582,6 +583,55 @@ test('dropdown suggestion key resolution navigates and only hijacks Enter/Tab af
   // Other keys (typing, Right Arrow ghost-accept) are the caller's business
   assert.equal(resolveDropdownSuggestionKeyAction(keyEvent('ArrowRight'), open), 'passthrough');
   assert.equal(resolveDropdownSuggestionKeyAction(keyEvent('g'), open), 'passthrough');
+});
+
+test('dropdown placement opens below the cursor when the full list fits', () => {
+  // 6 rows × 28px + 10px chrome = 178 → capped at the 176px max height
+  assert.deepEqual(
+    computeSuggestionDropdownPlacement({ cursorY: 100, cellHeight: 20, containerHeight: 600, itemCount: 6 }),
+    { top: 122, maxHeight: 176, flipped: false },
+  );
+  // Short lists use their natural height, not the cap
+  assert.deepEqual(
+    computeSuggestionDropdownPlacement({ cursorY: 100, cellHeight: 20, containerHeight: 600, itemCount: 2 }),
+    { top: 122, maxHeight: 66, flipped: false },
+  );
+});
+
+test('dropdown placement flips above the cursor at the bottom edge instead of being clipped', () => {
+  // Reported case: prompt on the last row — only ~8px left below the cursor
+  const placement = computeSuggestionDropdownPlacement({
+    cursorY: 570, cellHeight: 20, containerHeight: 600, itemCount: 6,
+  });
+  assert.deepEqual(placement, { top: 392, maxHeight: 176, flipped: true });
+  // Box bottom sits 2px (the standard gap) above the cursor line
+  assert.equal(placement.top + placement.maxHeight, 570 - 2);
+
+  // Even a 2-row list flips when its 66px do not fit below
+  assert.deepEqual(
+    computeSuggestionDropdownPlacement({ cursorY: 580, cellHeight: 18, containerHeight: 600, itemCount: 2 }),
+    { top: 512, maxHeight: 66, flipped: true },
+  );
+});
+
+test('dropdown placement caps height to the roomier side in a very short pane', () => {
+  // Neither side fits 176px: above (98px) beats below (78px) → flush to top edge
+  assert.deepEqual(
+    computeSuggestionDropdownPlacement({ cursorY: 100, cellHeight: 20, containerHeight: 200, itemCount: 6 }),
+    { top: 0, maxHeight: 98, flipped: true },
+  );
+  // Below (118px) beats above (58px) → capped below, still fully on screen
+  assert.deepEqual(
+    computeSuggestionDropdownPlacement({ cursorY: 60, cellHeight: 20, containerHeight: 200, itemCount: 6 }),
+    { top: 82, maxHeight: 118, flipped: false },
+  );
+});
+
+test('dropdown placement falls back to below-cursor when the container is unmeasured', () => {
+  assert.deepEqual(
+    computeSuggestionDropdownPlacement({ cursorY: 100, cellHeight: 20, containerHeight: 0, itemCount: 3 }),
+    { top: 122, maxHeight: 176, flipped: false },
+  );
 });
 
 test('mobile IME deduplication prevents number/symbol + letter token duplication (7t, 77t, 56y, mt5-terminal, stev-4-pc)', () => {

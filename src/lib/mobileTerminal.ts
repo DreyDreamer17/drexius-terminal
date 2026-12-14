@@ -220,6 +220,70 @@ export function resolveDropdownSuggestionKeyAction(
   return 'passthrough';
 }
 
+/** Height of one suggestion dropdown row (`h-7` buttons in TerminalPane). */
+export const SUGGESTION_DROPDOWN_ROW_HEIGHT_PX = 28;
+/** Hard cap on the dropdown height (`maxHeight` in TerminalPane). */
+export const SUGGESTION_DROPDOWN_MAX_HEIGHT_PX = 176;
+/** Vertical gap kept between the cursor line and the dropdown box. */
+export const SUGGESTION_DROPDOWN_GAP_PX = 2;
+/** Non-row vertical chrome: `py-1` padding (4px × 2) + 1px top/bottom border. */
+const SUGGESTION_DROPDOWN_CHROME_PX = 10;
+
+export interface SuggestionDropdownPlacementInput {
+  /** Cursor-line top, relative to the terminal container's top edge. */
+  cursorY: number;
+  cellHeight: number;
+  /** Terminal container height in px (0 = not measured yet). */
+  containerHeight: number;
+  itemCount: number;
+}
+
+export interface SuggestionDropdownPlacement {
+  top: number;
+  maxHeight: number;
+  flipped: boolean;
+}
+
+/**
+ * Vertical placement for the desktop suggestion dropdown.
+ *
+ * Opens below the cursor line when the full list fits there. When it would be
+ * clipped by the container's bottom edge (cursor on/near the last row), flips
+ * above the cursor line instead. If neither side fits the whole list (very
+ * short pane), it takes the roomier side and caps `maxHeight` to the space
+ * actually available there, so the box is never cut off on either edge.
+ */
+export function computeSuggestionDropdownPlacement(
+  input: SuggestionDropdownPlacementInput,
+): SuggestionDropdownPlacement {
+  const { cursorY, cellHeight, containerHeight, itemCount } = input;
+  const belowTop = Math.round(cursorY + cellHeight + SUGGESTION_DROPDOWN_GAP_PX);
+  const desiredHeight = Math.min(
+    SUGGESTION_DROPDOWN_MAX_HEIGHT_PX,
+    Math.max(0, itemCount) * SUGGESTION_DROPDOWN_ROW_HEIGHT_PX + SUGGESTION_DROPDOWN_CHROME_PX,
+  );
+
+  // Container not measured yet: keep the historical below-cursor placement.
+  if (!(containerHeight > 0)) {
+    return { top: belowTop, maxHeight: SUGGESTION_DROPDOWN_MAX_HEIGHT_PX, flipped: false };
+  }
+
+  const spaceBelow = containerHeight - belowTop;
+  const spaceAbove = Math.round(cursorY - SUGGESTION_DROPDOWN_GAP_PX);
+
+  if (spaceBelow >= desiredHeight) {
+    return { top: belowTop, maxHeight: desiredHeight, flipped: false };
+  }
+  if (spaceAbove >= desiredHeight) {
+    return { top: Math.max(0, spaceAbove - desiredHeight), maxHeight: desiredHeight, flipped: true };
+  }
+  if (spaceAbove > spaceBelow) {
+    // Using every pixel above the cursor puts the box flush with the top edge.
+    return { top: 0, maxHeight: Math.max(0, spaceAbove), flipped: true };
+  }
+  return { top: belowTop, maxHeight: Math.max(0, spaceBelow), flipped: false };
+}
+
 export const accessoryKeys = [
   ['ESC', '\x1b'], ['TAB', '\t'], ['↑', '\x1b[A'], ['↓', '\x1b[B'],
   ['←', '\x1b[D'], ['→', '\x1b[C'], ['|', '|'], ['/', '/'], ['~', '~'], ['-', '-'],
