@@ -65,7 +65,8 @@ CREATE TABLE IF NOT EXISTS known_hosts (
 );
 CREATE TABLE IF NOT EXISTS snippets (
     id TEXT PRIMARY KEY, name TEXT NOT NULL, command TEXT NOT NULL, folder TEXT,
-    tags TEXT NOT NULL DEFAULT '[]', updated_at INTEGER NOT NULL
+    tags TEXT NOT NULL DEFAULT '[]', updated_at INTEGER NOT NULL,
+    use_count INTEGER NOT NULL DEFAULT 0, last_used_at INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS snapshots (
     host_id TEXT PRIMARY KEY, session_id TEXT, cwd TEXT NOT NULL, last_command TEXT, updated_at INTEGER NOT NULL
@@ -267,6 +268,15 @@ impl Vault {
             let tx = conn.unchecked_transaction()?;
             add_column_if_missing(&tx, "command_history", "prev_command", "TEXT")?;
             tx.pragma_update(None, "user_version", 7)?;
+            tx.commit()?;
+        }
+        // v8: snippets gains use_count & last_used_at for usage-based (frecency) ranking
+        let user_version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap_or(7);
+        if user_version < 8 {
+            let tx = conn.unchecked_transaction()?;
+            add_column_if_missing(&tx, "snippets", "use_count", "INTEGER NOT NULL DEFAULT 0")?;
+            add_column_if_missing(&tx, "snippets", "last_used_at", "INTEGER NOT NULL DEFAULT 0")?;
+            tx.pragma_update(None, "user_version", 8)?;
             tx.commit()?;
         }
         *self.inner.lock() = Some(Unlocked { conn, root_key: key });
@@ -748,5 +758,59 @@ mod tests {
         assert_eq!(cmd, "git status");
         assert_eq!(runs, 7);
         assert_eq!(prev.as_deref(), Some("cd /srv/app"));
+    }
+
+    #[test]
+    fn test_v8_migration_adds_snippet_usage_preserving_rows() {
+        let conn = Connection::open_in_memory().expect("in-memory db");
+        conn.execute_batch(
+            "CREATE TABLE snippets (
+                id TEXT PRIMARY KEY, name TEXT NOT NULL, command TEXT NOT NULL, folder TEXT,
+                tags TEXT NOT NULL DEFAULT '[]', vault_id TEXT DEFAULT 'personal', updated_at INTEGER NOT NULL
+            );
+            INSERT INTO snippets (id, name, command, folder, tags, vault_id, updated_at)
+            VALUES ('s1', 'Parity', 'python parity.py', 'General', '[]', 'personal', 1750000000);",
+        )
+        .expect("seed v7 snippets");
+
+        add_column_if_missing(&conn, "snippets", "use_count", "INTEGER NOT NULL DEFAULT 0")
+            .expect("v8 use_count");
+        add_column_if_missing(&conn, "snippets", "last_used_at", "INTEGER NOT NULL DEFAULT 0")
+            .expect("v8 last_used_at");
+        // Idempotent rerun
+        add_column_if_missing(&conn, "snippets", "use_count", "INTEGER NOT NULL DEFAULT 0")
+            .expect("v8 rerun");
+
+        conn.execute(
+            "UPDATE snippets SET use_count = use_count + 1, last_used_at = ?1 WHERE id = 's1'",
+            [1760000000i64],
+        )
+        .expect("bump usage");
+
+        // Editing via ON CONFLICT DO UPDATE must preserve use_count & last_used_at.
+        conn.execute(
+            "INSERT INTO snippets(id, name, command, folder, tags, vault_id, updated_at)
+             VALUES('s1', 'Parity v2', 'python parity.py --fast', 'General', '[]', 'personal', 1760000100)
+             ON CONFLICT(id) DO UPDATE SET
+               name = excluded.name,
+               command = excluded.command,
+               folder = excluded.folder,
+               tags = excluded.tags,
+               vault_id = excluded.vault_id,
+               updated_at = excluded.updated_at",
+            [],
+        )
+        .expect("upsert edit");
+
+        let (name, use_count, last_used_at): (String, i64, i64) = conn
+            .query_row(
+                "SELECT name, use_count, last_used_at FROM snippets WHERE id = 's1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .expect("read migrated snippet");
+        assert_eq!(name, "Parity v2");
+        assert_eq!(use_count, 1);
+        assert_eq!(last_used_at, 1760000000);
     }
 }

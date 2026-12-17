@@ -1734,6 +1734,7 @@ export interface WorkspaceSidePanelProps {
   activePaneId: string | null;
   saveSnippet: (s: Snippet) => Promise<void>;
   deleteSnippet: (id: string) => Promise<void>;
+  recordSnippetUse: (id: string) => Promise<void>;
   refresh: () => Promise<void>;
   unlocked: boolean;
   showSettings: boolean;
@@ -1786,6 +1787,7 @@ export function WorkspaceSidePanel({
   activePaneId,
   saveSnippet,
   deleteSnippet,
+  recordSnippetUse,
   refresh,
   unlocked,
   showSettings,
@@ -1928,6 +1930,7 @@ export function WorkspaceSidePanel({
                   activePaneId={activePaneId}
                   onSave={saveSnippet}
                   onDelete={deleteSnippet}
+                  onRecordUse={recordSnippetUse}
                   onOpenDeploy={() => {
                     setPanel(null);
                     setShowDeployModal(true);

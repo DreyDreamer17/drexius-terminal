@@ -268,6 +268,10 @@ pub struct Snippet {
     pub tags: Vec<String>,
     #[serde(default)]
     pub vault_id: Option<String>,
+    #[serde(default)]
+    pub use_count: i64,
+    #[serde(default)]
+    pub last_used_at: i64,
 }
 
 #[derive(Serialize)]

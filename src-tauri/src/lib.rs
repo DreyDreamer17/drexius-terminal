@@ -284,6 +284,7 @@ pub fn run() {
             // snippets
             vault::snippets_list,
             vault::snippet_save,
+            vault::snippet_record_use,
             vault::snippet_delete,
             // ssh
             ssh::ssh_connect,

@@ -12,11 +12,26 @@ import {
   X,
   Rocket,
   Sparkles,
+  Flame,
+  ArrowDownAZ,
 } from 'lucide-react';
 import type { Snippet } from '../lib/types';
 import { registry } from '../lib/sessions';
 import { classifyRisk } from '../lib/ollama';
 import { SNIPPET_STARTER_TEMPLATES } from '../lib/deployPresets';
+import {
+  countSnippetLines,
+  encodeTerminalCommand,
+  formatSnippetPreview,
+  normalizeSnippetText,
+  prepareSnippetCommand,
+} from '../lib/snippetCommand';
+import {
+  groupAndRankSnippets,
+  loadSnippetSortMode,
+  saveSnippetSortMode,
+  type SnippetSortMode,
+} from '../lib/snippetRanking';
 import { BackPriority } from '../lib/backNavigation';
 import { useBackHandler } from '../hooks/useBackHandler';
 import { cn } from '../utils/cn';
@@ -26,6 +41,7 @@ interface Props {
   activePaneId: string | null;
   onSave: (s: Snippet) => void;
   onDelete: (id: string) => void;
+  onRecordUse?: (id: string) => void;
   onOpenDeploy?: () => void;
   /** Shows a close (✕) button in the non-drawer header. Drawer mode closes via drawer.onClose. */
   onClose?: () => void;
@@ -66,12 +82,14 @@ export function SnippetsPanel({
   activePaneId,
   onSave,
   onDelete,
+  onRecordUse,
   onOpenDeploy,
   onClose,
   toast,
   drawer,
 }: Props) {
   const [q, setQ] = useState('');
+  const [sortMode, setSortMode] = useState<SnippetSortMode>(() => loadSnippetSortMode());
   const [editing, setEditing] = useState<Snippet | null>(null);
   const [showTemplates, setShowTemplates] = useState(false);
   const [running, setRunning] = useState<{
@@ -85,34 +103,51 @@ export function SnippetsPanel({
   useBackHandler(showTemplates, () => setShowTemplates(false), BackPriority.PANEL_SUBVIEW);
   useBackHandler(editing !== null, () => setEditing(null), BackPriority.PANEL_SUBVIEW);
 
-  const groups = useMemo(() => {
-    const m = new Map<string, Snippet[]>();
-    snippets
-      .filter((s) =>
-        `${s.name} ${s.command} ${s.tags.join(' ')}`.toLowerCase().includes(q.toLowerCase())
-      )
-      .forEach((s) => {
-        const f = s.folder || 'General';
-        m.set(f, [...(m.get(f) ?? []), s]);
-      });
-    return [...m.entries()];
-  }, [snippets, q]);
+  const toggleSortMode = () => {
+    setSortMode((prev) => {
+      const next: SnippetSortMode = prev === 'usage' ? 'name' : 'usage';
+      saveSnippetSortMode(next);
+      return next;
+    });
+  };
 
-  const exec = (cmd: string, broadcast: boolean) => {
+  const groups = useMemo(
+    () => groupAndRankSnippets(snippets, q, sortMode),
+    [snippets, q, sortMode]
+  );
+
+  const exec = (cmd: string, broadcast: boolean, snippetId?: string) => {
     const targets = broadcast
       ? registry.all().filter((p) => p.status === 'connected')
-      : [registry.get(activePaneId ?? '')].filter(Boolean);
+      : [registry.get(activePaneId ?? '')].filter((p): p is NonNullable<typeof p> =>
+          Boolean(p && p.status === 'connected')
+        );
     if (!targets.length) {
       toast('No connected session to run on');
       return;
     }
-    targets.forEach((p) => p!.send(cmd + '\r'));
+    targets.forEach((p) => {
+      if (p.insert) {
+        p.insert(cmd, true);
+      } else {
+        const prepared = prepareSnippetCommand(cmd);
+        if (!prepared) return;
+        p.send(
+          encodeTerminalCommand(prepared, {
+            execute: true,
+            bracketedPaste: Boolean(p.term?.modes.bracketedPasteMode),
+          })
+        );
+      }
+    });
+    if (snippetId) onRecordUse?.(snippetId);
     toast(broadcast ? `Broadcast to ${targets.length} session(s)` : 'Snippet executed');
   };
 
   /** Type the command into the active pane without pressing Enter, so it can be
-   *  reviewed/edited first. Uses the pane's insert path (focuses the terminal). */
-  const insertIntoTerminal = (cmd: string) => {
+   *  reviewed/edited first. Collapses `\` continuations and uses bracketed paste
+   *  for true multi-line scripts so nothing executes prematurely. */
+  const insertIntoTerminal = (cmd: string, snippetId?: string) => {
     const target = registry.get(activePaneId ?? '');
     if (!target || target.status !== 'connected') {
       toast('No connected session to insert into');
@@ -121,8 +156,16 @@ export function SnippetsPanel({
     if (target.insert) {
       target.insert(cmd, false);
     } else {
-      target.send(cmd);
+      const prepared = prepareSnippetCommand(cmd);
+      if (!prepared) return;
+      target.send(
+        encodeTerminalCommand(prepared, {
+          execute: false,
+          bracketedPaste: Boolean(target.term?.modes.bracketedPasteMode),
+        })
+      );
     }
+    if (snippetId) onRecordUse?.(snippetId);
     toast('Inserted into terminal');
   };
 
@@ -137,9 +180,9 @@ export function SnippetsPanel({
         insertOnly,
       });
     } else if (insertOnly) {
-      insertIntoTerminal(s.command);
+      insertIntoTerminal(s.command, s.id);
     } else {
-      exec(s.command, broadcast);
+      exec(s.command, broadcast, s.id);
     }
   };
 
@@ -272,9 +315,9 @@ export function SnippetsPanel({
           </div>
         </div>
       )}
-      <div className="px-3 pb-2">
-        <div className="flex items-center gap-2 rounded-lg border border-white/5 bg-white/[0.03] px-2.5 py-1.5">
-          <Search className="h-3.5 w-3.5 text-slate-500" />
+      <div className="flex items-center gap-1.5 px-3 pb-2">
+        <div className="flex min-w-0 flex-1 items-center gap-2 rounded-lg border border-white/5 bg-white/[0.03] px-2.5 py-1.5">
+          <Search className="h-3.5 w-3.5 shrink-0 text-slate-500" />
           <input
             value={q}
             onChange={(e) => setQ(e.target.value)}
@@ -282,6 +325,33 @@ export function SnippetsPanel({
             className="w-full bg-transparent text-xs text-slate-200 placeholder:text-slate-600 focus:outline-none"
           />
         </div>
+        <button
+          type="button"
+          onClick={toggleSortMode}
+          title={
+            sortMode === 'usage'
+              ? 'Sorted by most used (frecency) — click to sort A–Z'
+              : 'Sorted A–Z — click to sort by most used'
+          }
+          className={cn(
+            'flex shrink-0 items-center gap-1 rounded-lg border px-2 py-1.5 text-[10.5px] font-medium transition',
+            sortMode === 'usage'
+              ? 'border-cyan-400/25 bg-cyan-400/10 text-cyan-300 hover:bg-cyan-400/15'
+              : 'border-white/10 bg-white/[0.03] text-slate-400 hover:bg-white/[0.07] hover:text-slate-200'
+          )}
+        >
+          {sortMode === 'usage' ? (
+            <>
+              <Flame className="h-3 w-3" />
+              <span>Top</span>
+            </>
+          ) : (
+            <>
+              <ArrowDownAZ className="h-3 w-3" />
+              <span>A–Z</span>
+            </>
+          )}
+        </button>
       </div>
 
       {showTemplates && (
@@ -332,12 +402,19 @@ export function SnippetsPanel({
             onChange={(e) => setEditing({ ...editing, name: e.target.value })}
           />
           <textarea
-            rows={4}
-            className={cn(input, 'resize-none font-mono')}
+            rows={5}
+            spellCheck={false}
+            className={cn(
+              input,
+              'min-h-[96px] max-h-[280px] resize-y overflow-x-auto whitespace-pre font-mono leading-relaxed'
+            )}
             placeholder="command --flag {{var}}"
             value={editing.command}
             onChange={(e) => setEditing({ ...editing, name: editing.name, command: e.target.value })}
           />
+          <p className="text-[10px] leading-snug text-slate-500">
+            Backslash (\) line continuations run as one editable line; multi-line scripts use bracketed paste.
+          </p>
           <input
             className={input}
             placeholder="Folder"
@@ -354,7 +431,7 @@ export function SnippetsPanel({
             <button
               disabled={!editing.name || !editing.command}
               onClick={() => {
-                onSave(editing);
+                onSave({ ...editing, command: normalizeSnippetText(editing.command) });
                 setEditing(null);
               }}
               className="rounded-md bg-violet-400 px-2.5 py-1 text-[11px] font-semibold text-black disabled:opacity-40"
@@ -366,15 +443,31 @@ export function SnippetsPanel({
       )}
 
       {running && (
-        <div className="mx-3 mb-2 space-y-2 rounded-xl border border-cyan-400/20 bg-cyan-400/[0.04] p-3">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            saveSnippetVars(running.s.id, running.vars);
+            const filled = running.s.command.replace(
+              /\{\{\s*(\w+)\s*\}\}/g,
+              (_, k) => running.vars[k] ?? ''
+            );
+            if (running.insertOnly) {
+              insertIntoTerminal(filled, running.s.id);
+            } else {
+              exec(filled, running.broadcast, running.s.id);
+            }
+            setRunning(null);
+          }}
+          className="mx-3 mb-2 space-y-2 rounded-xl border border-cyan-400/20 bg-cyan-400/[0.04] p-3"
+        >
           <div className="text-[11px] font-medium text-cyan-200">
             Fill variables for “{running.s.name}”
           </div>
-          {Object.keys(running.vars).map((k) => (
+          {Object.keys(running.vars).map((k, idx) => (
             <div key={k} className="space-y-0.5">
               <label className="block font-mono text-[10px] text-slate-400">{`{{${k}}}`}</label>
               <input
-                autoFocus
+                autoFocus={idx === 0}
                 className={input}
                 placeholder={k}
                 value={running.vars[k]}
@@ -386,32 +479,21 @@ export function SnippetsPanel({
           ))}
           <div className="flex justify-end gap-1.5">
             <button
+              type="button"
               onClick={() => setRunning(null)}
               className="rounded-md p-1 text-slate-400 hover:bg-white/5"
             >
               <X className="h-3.5 w-3.5" />
             </button>
             <button
-              onClick={() => {
-                saveSnippetVars(running.s.id, running.vars);
-                const filled = running.s.command.replace(
-                  /\{\{\s*(\w+)\s*\}\}/g,
-                  (_, k) => running.vars[k] ?? ''
-                );
-                if (running.insertOnly) {
-                  insertIntoTerminal(filled);
-                } else {
-                  exec(filled, running.broadcast);
-                }
-                setRunning(null);
-              }}
+              type="submit"
               className="flex items-center gap-1 rounded-md bg-cyan-400 px-2.5 py-1 text-[11px] font-semibold text-black"
             >
               {running.insertOnly ? <ClipboardPaste className="h-3 w-3" /> : <Check className="h-3 w-3" />}
               {running.insertOnly ? 'Insert' : 'Run'}
             </button>
           </div>
-        </div>
+        </form>
       )}
 
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-4">
@@ -422,6 +504,9 @@ export function SnippetsPanel({
             </div>
             {list.map((s) => {
               const risk = classifyRisk(s.command);
+              const lineCount = countSnippetLines(s.command);
+              const preview = formatSnippetPreview(s.command);
+              const useCount = s.useCount ?? 0;
               return (
                 <div
                   key={s.id}
@@ -430,6 +515,19 @@ export function SnippetsPanel({
                   <div className="flex items-center gap-2">
                     <Code2 className="h-3.5 w-3.5 shrink-0 text-violet-300" />
                     <span className="truncate text-[13px] text-slate-200">{s.name}</span>
+                    {useCount > 0 && (
+                      <span
+                        title={`Used ${useCount} ${useCount === 1 ? 'time' : 'times'}`}
+                        className="shrink-0 rounded bg-cyan-400/10 px-1 py-0.2 font-mono text-[9px] text-cyan-300/80"
+                      >
+                        {useCount}×
+                      </span>
+                    )}
+                    {lineCount > 1 && (
+                      <span className="shrink-0 rounded bg-white/[0.06] px-1 py-0.2 font-mono text-[9px] text-slate-400">
+                        {lineCount}L
+                      </span>
+                    )}
                     {risk.level !== 'safe' && (
                       <span
                         className={cn(
@@ -478,8 +576,11 @@ export function SnippetsPanel({
                       </button>
                     </div>
                   </div>
-                  <code className="mt-1 block truncate pl-5 font-mono text-[10.5px] text-slate-500">
-                    {s.command}
+                  <code
+                    title={s.command}
+                    className="mt-1 block truncate pl-5 font-mono text-[10.5px] text-slate-500"
+                  >
+                    {preview}
                   </code>
                 </div>
               );

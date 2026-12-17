@@ -1122,9 +1122,28 @@ export const bridge = {
     const s = need();
     const id = snippet.id || uid();
     const i = s.snippets.findIndex((x) => x.id === id);
-    if (i >= 0) s.snippets[i] = { ...snippet, id }; else s.snippets.push({ ...snippet, id });
+    const prev = i >= 0 ? s.snippets[i] : undefined;
+    const saved: Snippet = {
+      ...snippet,
+      id,
+      useCount: snippet.useCount ?? prev?.useCount ?? 0,
+      lastUsedAt: snippet.lastUsedAt ?? prev?.lastUsedAt ?? 0,
+    };
+    if (i >= 0) s.snippets[i] = saved; else s.snippets.push(saved);
     await persistDemo();
     return id;
+  },
+  async recordSnippetUse(id: string): Promise<{ useCount: number; lastUsedAt: number }> {
+    if (isTauri) return invoke('snippet_record_use', { id });
+    const s = need();
+    const target = s.snippets.find((x) => x.id === id);
+    if (!target) return { useCount: 0, lastUsedAt: 0 };
+    const useCount = (target.useCount ?? 0) + 1;
+    const lastUsedAt = Math.floor(Date.now() / 1000);
+    target.useCount = useCount;
+    target.lastUsedAt = lastUsedAt;
+    await persistDemo();
+    return { useCount, lastUsedAt };
   },
   async deleteSnippet(id: string) {
     if (isTauri) return invoke('snippet_delete', { id });

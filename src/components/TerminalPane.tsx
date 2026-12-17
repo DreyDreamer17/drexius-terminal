@@ -17,6 +17,7 @@ import {
   type TerminalModifiers,
 } from '../lib/mobileTerminal';
 import { TerminalAccessory } from './TerminalAccessory';
+import { encodeTerminalCommand, prepareSnippetCommand } from '../lib/snippetCommand';
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
@@ -1389,21 +1390,29 @@ export const TerminalPane = memo(function TerminalPane({
   const handleSelectCommand = useCallback(
     (cmd: string, executeImmediately = false) => {
       const sid = sessionRef.current;
-      if (sid && cmd) {
-        const payload = executeImmediately ? cmd + '\n' : cmd;
-        smartWriterRef.current?.notifyUserInput(payload, !executeImmediately);
-        if (isSerial) bridge.writeSerial(sid, payload);
-        else if (isLocal) bridge.writeLocalPty(sid, payload);
-        else bridge.write(sid, payload);
-        termRef.current?.focus();
-        if (executeImmediately) {
-          recordExecutedCommand(cmd);
-          lineRef.current = '';
-          dirtyRef.current = false;
-          clearSuggestion();
-        } else {
-          scheduleResync();
-        }
+      if (!sid || !cmd) return;
+      const prepared = prepareSnippetCommand(cmd);
+      if (!prepared) return;
+      const bracketedPaste = Boolean(termRef.current?.modes.bracketedPasteMode);
+      const payload = encodeTerminalCommand(prepared, {
+        execute: executeImmediately,
+        bracketedPaste,
+      });
+      smartWriterRef.current?.notifyUserInput(
+        payload,
+        !executeImmediately || payload.startsWith('\x1b[200~')
+      );
+      if (isSerial) bridge.writeSerial(sid, payload);
+      else if (isLocal) bridge.writeLocalPty(sid, payload);
+      else bridge.write(sid, payload);
+      termRef.current?.focus();
+      if (executeImmediately) {
+        recordExecutedCommand(prepared);
+        lineRef.current = '';
+        dirtyRef.current = false;
+        clearSuggestion();
+      } else {
+        scheduleResync();
       }
     },
     [isSerial, isLocal, scheduleResync, recordExecutedCommand, clearSuggestion]

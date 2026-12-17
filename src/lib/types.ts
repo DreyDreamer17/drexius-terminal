@@ -248,6 +248,8 @@ export interface Snippet {
   folder?: string | null;
   tags: string[];
   vaultId?: string | null;
+  useCount?: number;
+  lastUsedAt?: number;
 }
 
 export interface FileEntry {

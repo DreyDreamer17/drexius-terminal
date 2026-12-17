@@ -386,6 +386,8 @@ fn dump_full_vault(vault: &Vault, sender_name: &str) -> AppResult<FullVaultArchi
                     folder: r.get(3)?,
                     tags: serde_json::from_str(&tags).unwrap_or_default(),
                     vault_id: r.get(5)?,
+                    use_count: 0,
+                    last_used_at: 0,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;

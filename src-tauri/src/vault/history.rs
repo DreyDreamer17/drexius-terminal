@@ -636,10 +636,20 @@ pub fn tunnel_delete(id: String, vault: State<'_, Vault>) -> AppResult<()> {
 
 // ── Snippets ──
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnippetUsage {
+    pub use_count: i64,
+    pub last_used_at: i64,
+}
+
 #[tauri::command]
 pub fn snippets_list(vault: State<'_, Vault>) -> AppResult<Vec<Snippet>> {
     vault.with(|c| {
-        let mut st = c.prepare("SELECT id, name, command, folder, tags, vault_id FROM snippets ORDER BY folder, name")?;
+        let mut st = c.prepare(
+            "SELECT id, name, command, folder, tags, vault_id, use_count, last_used_at
+             FROM snippets ORDER BY folder, name",
+        )?;
         let rows = st.query_map([], |r| {
             let tags: String = r.get(4)?;
             Ok(Snippet {
@@ -649,6 +659,8 @@ pub fn snippets_list(vault: State<'_, Vault>) -> AppResult<Vec<Snippet>> {
                 folder: r.get(3)?,
                 tags: serde_json::from_str(&tags).unwrap_or_default(),
                 vault_id: r.get(5)?,
+                use_count: r.get::<_, i64>(6).unwrap_or(0).max(0),
+                last_used_at: r.get::<_, i64>(7).unwrap_or(0).max(0),
             })
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -669,8 +681,17 @@ pub fn snippet_save(mut snippet: Snippet, vault: State<'_, Vault>) -> AppResult<
         {
             ensure_vault_writable(c, Some(&vid))?;
         }
+        // Use ON CONFLICT DO UPDATE so editing a snippet preserves its local use_count / last_used_at.
         c.execute(
-            "INSERT OR REPLACE INTO snippets(id, name, command, folder, tags, vault_id, updated_at) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO snippets(id, name, command, folder, tags, vault_id, updated_at)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(id) DO UPDATE SET
+               name = excluded.name,
+               command = excluded.command,
+               folder = excluded.folder,
+               tags = excluded.tags,
+               vault_id = excluded.vault_id,
+               updated_at = excluded.updated_at",
             params![
                 snippet.id, snippet.name, snippet.command, snippet.folder,
                 serde_json::to_string(&snippet.tags).unwrap_or_else(|_| "[]".into()),
@@ -679,6 +700,29 @@ pub fn snippet_save(mut snippet: Snippet, vault: State<'_, Vault>) -> AppResult<
         )?;
         let _ = log_sync_mutation(c, "snippets", &snippet.id);
         Ok(snippet.id.clone())
+    })
+}
+
+/// Records a local run or insertion of a snippet for usage-based (frecency) ranking.
+/// Intentionally device-local (does not log a sync mutation or require team vault
+/// write access) so Read-Only team snippets still rank cleanly by personal usage.
+#[tauri::command]
+pub fn snippet_record_use(id: String, vault: State<'_, Vault>) -> AppResult<SnippetUsage> {
+    let ts = now();
+    vault.with(|c| {
+        c.execute(
+            "UPDATE snippets SET use_count = use_count + 1, last_used_at = ?1 WHERE id = ?2",
+            params![ts, id],
+        )?;
+        let (use_count, last_used_at): (i64, i64) = c
+            .query_row(
+                "SELECT use_count, last_used_at FROM snippets WHERE id = ?1",
+                [&id],
+                |r| Ok((r.get::<_, i64>(0).unwrap_or(0).max(0), r.get::<_, i64>(1).unwrap_or(0).max(0))),
+            )
+            .optional()?
+            .unwrap_or((0, 0));
+        Ok(SnippetUsage { use_count, last_used_at })
     })
 }
 

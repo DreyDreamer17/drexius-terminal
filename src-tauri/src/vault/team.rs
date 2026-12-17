@@ -119,6 +119,8 @@ pub async fn team_vault_export(
                     folder: r.get(3)?,
                     tags: serde_json::from_str(&tags).unwrap_or_default(),
                     vault_id: r.get(5)?,
+                    use_count: 0,
+                    last_used_at: 0,
                 })
             })?.collect::<Result<Vec<_>, _>>()?;
 
@@ -448,8 +450,15 @@ pub async fn team_vault_import(
                 };
 
                 tx.execute(
-                    "INSERT OR REPLACE INTO snippets(id, name, command, folder, tags, vault_id, updated_at)
-                     VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    "INSERT INTO snippets(id, name, command, folder, tags, vault_id, updated_at)
+                     VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                     ON CONFLICT(id) DO UPDATE SET
+                       name = excluded.name,
+                       command = excluded.command,
+                       folder = excluded.folder,
+                       tags = excluded.tags,
+                       vault_id = excluded.vault_id,
+                       updated_at = excluded.updated_at",
                     params![snip_id, s.name, s.command, s.folder, serde_json::to_string(&s.tags).unwrap_or_else(|_| "[]".into()), payload.vault.id, now()],
                 )?;
                 log_sync_mutation(&tx, "snippets", &snip_id)?;

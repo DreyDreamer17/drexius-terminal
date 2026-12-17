@@ -2272,6 +2272,14 @@ export default function App() {
   };
   const saveSnippet = async (s: Snippet) => { await bridge.saveSnippet(s); refresh(); toast('Snippet saved'); };
   const deleteSnippet = async (id: string) => { await bridge.deleteSnippet(id); refresh(); };
+  const recordSnippetUse = useCallback(async (id: string) => {
+    try {
+      const { useCount, lastUsedAt } = await bridge.recordSnippetUse(id);
+      setSnippets((prev) =>
+        prev.map((s) => (s.id === id ? { ...s, useCount, lastUsedAt } : s))
+      );
+    } catch {}
+  }, []);
 
   const lock = async () => {
     tabs.forEach((t) => {
@@ -2661,6 +2669,7 @@ export default function App() {
           activePaneId={activePaneId}
           saveSnippet={saveSnippet}
           deleteSnippet={deleteSnippet}
+          recordSnippetUse={recordSnippetUse}
           refresh={refresh}
           unlocked={unlocked}
           showSettings={showSettings}
@@ -3026,6 +3035,7 @@ export default function App() {
               activePaneId={activePaneId}
               onSave={saveSnippet}
               onDelete={deleteSnippet}
+              onRecordUse={recordSnippetUse}
               onOpenDeploy={() => {
                 setPanel(null);
                 setShowDeployModal(true);
@@ -3041,7 +3051,7 @@ export default function App() {
       )}
       {toolDrawer === 'snippets' && (
         <DrawerShell drawer={drawer} label="Snippets drawer" background={drawerBg} accent={SNIPPET_TINT}>
-          <SnippetsPanel snippets={snippets} activePaneId={activePaneId} onSave={saveSnippet} onDelete={deleteSnippet} onOpenDeploy={() => setShowDeployModal(true)} toast={toast}
+          <SnippetsPanel snippets={snippets} activePaneId={activePaneId} onSave={saveSnippet} onDelete={deleteSnippet} onRecordUse={recordSnippetUse} onOpenDeploy={() => setShowDeployModal(true)} toast={toast}
             drawer={{ accent: SNIPPET_TINT, onClose: drawer.requestClose }} />
         </DrawerShell>
       )}
