@@ -1,4 +1,4 @@
-import { useRef, useState, type Dispatch, type RefObject, type SetStateAction } from 'react';
+import { useCallback, useEffect, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from 'react';
 import {
   ArrowLeft,
   Boxes,
@@ -98,6 +98,7 @@ export interface WorkspaceHeaderProps {
   toggleMaximizePane: (paneId?: string) => void;
   closeTab: (id: string) => void;
   onRenameTab: (tabId: string, title: string) => void;
+  onReorderTab: (tabId: string, targetId: string, position: 'before' | 'after') => void;
   quickBtnRef: RefObject<HTMLButtonElement | null>;
   quick: boolean;
   toggleQuick: () => void;
@@ -179,6 +180,7 @@ export function WorkspaceHeader({
   toggleMaximizePane,
   closeTab,
   onRenameTab,
+  onReorderTab,
   quickBtnRef,
   quick,
   toggleQuick,
@@ -242,6 +244,129 @@ export function WorkspaceHeader({
   const [editingTabId, setEditingTabId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState('');
   const renameCancelledRef = useRef(false);
+  const [draggedTabId, setDraggedTabId] = useState<string | null>(null);
+  const [tabDropTarget, setTabDropTarget] = useState<{
+    id: string;
+    position: 'before' | 'after';
+  } | null>(null);
+  const tabStripRef = useRef<HTMLDivElement | null>(null);
+  const tabElMapRef = useRef<Map<string, HTMLDivElement>>(new Map());
+  const autoScrollRafRef = useRef<number | null>(null);
+  const autoScrollVelRef = useRef(0);
+  const autoScrollLastTsRef = useRef(0);
+  const [tabOverflow, setTabOverflow] = useState<{ left: boolean; right: boolean }>({
+    left: false,
+    right: false,
+  });
+
+  const updateTabOverflow = useCallback(() => {
+    const el = tabStripRef.current;
+    if (!el) return;
+    const left = el.scrollLeft > 1;
+    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
+    setTabOverflow((prev) =>
+      prev.left === left && prev.right === right ? prev : { left, right }
+    );
+  }, []);
+
+  const stopTabAutoScroll = useCallback(() => {
+    autoScrollVelRef.current = 0;
+    if (autoScrollRafRef.current !== null) {
+      cancelAnimationFrame(autoScrollRafRef.current);
+      autoScrollRafRef.current = null;
+    }
+  }, []);
+
+  const startTabAutoScroll = useCallback(() => {
+    if (autoScrollRafRef.current !== null) return;
+    autoScrollLastTsRef.current = performance.now();
+    const tick = (now: number) => {
+      const el = tabStripRef.current;
+      const vel = autoScrollVelRef.current;
+      if (!el || vel === 0) {
+        autoScrollRafRef.current = null;
+        return;
+      }
+      const dt = Math.min(48, Math.max(4, now - autoScrollLastTsRef.current));
+      autoScrollLastTsRef.current = now;
+      const prev = el.scrollLeft;
+      el.scrollLeft += vel * (dt / 16.67);
+      if (el.scrollLeft === prev) {
+        autoScrollVelRef.current = 0;
+        autoScrollRafRef.current = null;
+        return;
+      }
+      updateTabOverflow();
+      autoScrollRafRef.current = requestAnimationFrame(tick);
+    };
+    autoScrollRafRef.current = requestAnimationFrame(tick);
+  }, [updateTabOverflow]);
+
+  const updateTabAutoScroll = useCallback(
+    (clientX: number, clientY: number) => {
+      // Guard against synthetic (0, 0) dragover events emitted by WebKitGTK.
+      if (clientX === 0 && clientY === 0) return;
+      const el = tabStripRef.current;
+      if (!el || el.scrollWidth <= el.clientWidth + 1) {
+        stopTabAutoScroll();
+        return;
+      }
+      const rect = el.getBoundingClientRect();
+      const edge = Math.min(52, rect.width * 0.25);
+      if (edge <= 0) {
+        stopTabAutoScroll();
+        return;
+      }
+      if (clientX < rect.left + edge && el.scrollLeft > 0) {
+        const intensity = Math.min(1, Math.max(0, (rect.left + edge - clientX) / edge));
+        autoScrollVelRef.current = -(3 + intensity * 11);
+        startTabAutoScroll();
+      } else if (
+        clientX > rect.right - edge &&
+        el.scrollLeft + el.clientWidth < el.scrollWidth - 1
+      ) {
+        const intensity = Math.min(1, Math.max(0, (clientX - (rect.right - edge)) / edge));
+        autoScrollVelRef.current = 3 + intensity * 11;
+        startTabAutoScroll();
+      } else {
+        stopTabAutoScroll();
+      }
+    },
+    [startTabAutoScroll, stopTabAutoScroll]
+  );
+
+  useEffect(() => {
+    updateTabOverflow();
+  }, [tabs, updateTabOverflow]);
+
+  useEffect(() => {
+    const el = tabStripRef.current;
+    if (!el) return;
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(updateTabOverflow);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    window.addEventListener('resize', updateTabOverflow);
+    return () => window.removeEventListener('resize', updateTabOverflow);
+  }, [updateTabOverflow]);
+
+  useEffect(() => {
+    if (!activeTabId) return;
+    const el = tabElMapRef.current.get(activeTabId);
+    el?.scrollIntoView({ behavior: 'smooth', inline: 'nearest', block: 'nearest' });
+  }, [activeTabId]);
+
+  useEffect(() => () => stopTabAutoScroll(), [stopTabAutoScroll]);
+
+  const tabMaskImage =
+    tabOverflow.left && tabOverflow.right
+      ? 'linear-gradient(to right, transparent 0, black 22px, black calc(100% - 22px), transparent 100%)'
+      : tabOverflow.left
+        ? 'linear-gradient(to right, transparent 0, black 22px, black 100%)'
+        : tabOverflow.right
+          ? 'linear-gradient(to right, black 0, black calc(100% - 22px), transparent 100%)'
+          : undefined;
   const commitTabRename = (tabId: string) => {
     setEditingTabId(null);
     if (renameCancelledRef.current) {
@@ -373,20 +498,61 @@ export function WorkspaceHeader({
 
       <div className="h-4 w-[1px] bg-white/10 mx-0.5 shrink-0" />
 
-      {/* Floating Tabs */}
+      {/* Floating Tabs + Pinned Quick Connect */}
       <div
-        onWheel={(e) => {
-          if (e.deltaY !== 0) {
-            e.currentTarget.scrollLeft += e.deltaY;
-            e.preventDefault();
-          }
+        className="flex min-w-0 flex-1 items-center gap-1.5"
+        onDragOver={(e) => {
+          if (!draggedTabId) return;
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'move';
+          updateTabAutoScroll(e.clientX, e.clientY);
         }}
-        className="no-scrollbar flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto pl-0.5 py-0.5 select-none"
-        style={{
-          scrollbarWidth: 'none',
-          msOverflowStyle: 'none',
+        onDragLeave={(e) => {
+          if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+          stopTabAutoScroll();
+          setTabDropTarget(null);
+        }}
+        onDrop={(e) => {
+          stopTabAutoScroll();
+          const sourceId =
+            e.dataTransfer.getData('application/x-drexius-tab') || draggedTabId;
+          if (!sourceId) return;
+          e.preventDefault();
+          if (tabDropTarget && tabDropTarget.id !== sourceId) {
+            onReorderTab(sourceId, tabDropTarget.id, tabDropTarget.position);
+          } else if (tabs.length > 0 && tabStripRef.current) {
+            const rect = tabStripRef.current.getBoundingClientRect();
+            if (e.clientX <= rect.left + 16 && tabs[0].id !== sourceId) {
+              onReorderTab(sourceId, tabs[0].id, 'before');
+            } else if (e.clientX >= rect.right - 16 && tabs[tabs.length - 1].id !== sourceId) {
+              onReorderTab(sourceId, tabs[tabs.length - 1].id, 'after');
+            }
+          }
+          setDraggedTabId(null);
+          setTabDropTarget(null);
         }}
       >
+        <div
+          ref={tabStripRef}
+          onScroll={updateTabOverflow}
+          onWheel={(e) => {
+            if (e.deltaY !== 0) {
+              e.currentTarget.scrollLeft += e.deltaY;
+              updateTabOverflow();
+              e.preventDefault();
+            }
+          }}
+          className={cn(
+            'no-scrollbar flex min-w-0 items-center gap-1.5 overflow-x-auto py-0.5 select-none',
+            tabs.length > 0 && 'px-1.5'
+          )}
+          style={{
+            scrollbarWidth: 'none',
+            msOverflowStyle: 'none',
+            maskImage: tabMaskImage,
+            WebkitMaskImage: tabMaskImage,
+          }}
+        >
         {tabs.map((t) => {
           const isSftp = t.kind === 'sftp';
           const tabLive = t.panes.map((p) => registry.get(p.id)?.status);
@@ -398,12 +564,62 @@ export function WorkspaceHeader({
                 ? 'bg-emerald-400'
                 : 'bg-amber-400';
           const isActive = t.id === activeTabId;
+          const isDragging = draggedTabId === t.id;
+          const dropPosition = tabDropTarget?.id === t.id ? tabDropTarget.position : null;
           return (
             <div
               key={t.id}
+              ref={(node) => {
+                if (node) tabElMapRef.current.set(t.id, node);
+                else tabElMapRef.current.delete(t.id);
+              }}
+              draggable={editingTabId !== t.id}
               onClick={() => setActiveTabId(t.id)}
+              onDragStart={(e) => {
+                e.dataTransfer.effectAllowed = 'move';
+                e.dataTransfer.setData('application/x-drexius-tab', t.id);
+                setDraggedTabId(t.id);
+                setTabDropTarget(null);
+              }}
+              onDragEnd={() => {
+                stopTabAutoScroll();
+                setDraggedTabId(null);
+                setTabDropTarget(null);
+              }}
+              onDragOver={(e) => {
+                if (!draggedTabId || draggedTabId === t.id) return;
+                e.preventDefault();
+                e.dataTransfer.dropEffect = 'move';
+                const rect = e.currentTarget.getBoundingClientRect();
+                const position: 'before' | 'after' =
+                  e.clientX < rect.left + rect.width / 2 ? 'before' : 'after';
+                if (tabDropTarget?.id !== t.id || tabDropTarget.position !== position) {
+                  setTabDropTarget({ id: t.id, position });
+                }
+              }}
+              onDragLeave={(e) => {
+                if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+                if (tabDropTarget?.id === t.id) setTabDropTarget(null);
+              }}
+              onDrop={(e) => {
+                stopTabAutoScroll();
+                const sourceId =
+                  e.dataTransfer.getData('application/x-drexius-tab') || draggedTabId;
+                if (!sourceId) return;
+                e.preventDefault();
+                e.stopPropagation();
+                if (sourceId !== t.id) {
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const position: 'before' | 'after' =
+                    e.clientX < rect.left + rect.width / 2 ? 'before' : 'after';
+                  onReorderTab(sourceId, t.id, position);
+                }
+                setDraggedTabId(null);
+                setTabDropTarget(null);
+              }}
               className={cn(
                 'group relative flex h-7 min-w-[130px] max-w-[220px] cursor-pointer items-center gap-2 rounded-lg px-2.5 text-xs transition border shadow-sm select-none',
+                isDragging && 'opacity-40',
                 isActive
                   ? isSftp
                     ? 'border-cyan-500/40 bg-cyan-950/70 text-cyan-200 ring-1 ring-cyan-500/20'
@@ -420,6 +636,18 @@ export function WorkspaceHeader({
                   : undefined
               }
             >
+              {dropPosition && (
+                <span
+                  aria-hidden
+                  className="pointer-events-none absolute top-0 bottom-0 w-0.5 rounded-full"
+                  style={{
+                    left: dropPosition === 'before' ? '-4px' : undefined,
+                    right: dropPosition === 'after' ? '-4px' : undefined,
+                    backgroundColor: theme.accent,
+                    boxShadow: `0 0 6px ${theme.accent}`,
+                  }}
+                />
+              )}
               {isSftp ? (
                 <Folder className="h-3.5 w-3.5 text-sky-400 shrink-0" />
               ) : (
@@ -447,7 +675,7 @@ export function WorkspaceHeader({
                 />
               ) : (
                 <span
-                  className="truncate font-medium"
+                  className="min-w-0 flex-1 truncate font-medium"
                   title="Double-click to rename"
                   onDoubleClick={(e) => {
                     e.stopPropagation();
@@ -467,13 +695,13 @@ export function WorkspaceHeader({
                       toggleMaximizePane();
                     }}
                     title="Tab is zoomed into single pane. Click to restore split view (Ctrl+Shift+M)"
-                    className="flex items-center gap-1 rounded px-1.5 py-0.2 text-[9px] font-bold border border-cyan-400/40 bg-cyan-500/25 text-cyan-300 hover:bg-cyan-500/35 transition cursor-pointer"
+                    className="flex shrink-0 items-center gap-1 rounded px-1.5 py-0.2 text-[9px] font-bold border border-cyan-400/40 bg-cyan-500/25 text-cyan-300 hover:bg-cyan-500/35 transition cursor-pointer"
                   >
                     <Minimize2 className="h-2.5 w-2.5" />
                     <span>ZOOMED</span>
                   </button>
                 ) : (
-                  <span className="rounded bg-white/10 px-1 text-[9px] text-slate-400">{t.panes.length}</span>
+                  <span className="shrink-0 rounded bg-white/10 px-1 text-[9px] text-slate-400">{t.panes.length}</span>
                 ))}
               <button
                 onClick={(e) => {
@@ -481,13 +709,15 @@ export function WorkspaceHeader({
                   closeTab(t.id);
                 }}
                 title={`Close ${t.title}`}
-                className="ml-auto rounded p-0.5 text-slate-400 opacity-60 hover:bg-white/10 hover:text-white hover:opacity-100 transition z-10"
+                className="ml-auto shrink-0 rounded p-0.5 text-slate-400 opacity-60 hover:bg-white/10 hover:text-white hover:opacity-100 transition z-10"
               >
                 <X className="h-3 w-3" />
               </button>
             </div>
           );
         })}
+        </div>
+
         <button
           ref={quickBtnRef}
           onClick={toggleQuick}

@@ -1280,6 +1280,26 @@ export default function App() {
     setTabs((ts) => ts.map((t) => (t.id === tabId ? { ...t, title: trimmed, titleCustom: true } : t)));
   }, []);
 
+  /** Drag-and-drop tab reordering. Drops the dragged tab before/after the target. */
+  const reorderTabs = useCallback(
+    (tabId: string, targetId: string, position: 'before' | 'after') => {
+      if (tabId === targetId) return;
+      setTabs((ts) => {
+        const from = ts.findIndex((t) => t.id === tabId);
+        if (from === -1 || !ts.some((t) => t.id === targetId)) return ts;
+        const next = [...ts];
+        const [moved] = next.splice(from, 1);
+        let insertAt = next.findIndex((t) => t.id === targetId);
+        if (insertAt === -1) return ts;
+        if (position === 'after') insertAt += 1;
+        if (insertAt === from) return ts;
+        next.splice(insertAt, 0, moved);
+        return next;
+      });
+    },
+    []
+  );
+
   const applyLayoutPreset = useCallback(
     (preset: LayoutPreset) => {
       const currentHost = activePane ? hostMap.get(activePane.hostId) : LOCAL_HOST;
@@ -2463,6 +2483,7 @@ export default function App() {
           maximizedPaneId={maximizedPaneId}
           toggleMaximizePane={toggleMaximizePane}
           closeTab={closeTab}
+          onReorderTab={reorderTabs}
           quickBtnRef={quickBtnRef}
           quick={quick}
           toggleQuick={toggleQuick}
