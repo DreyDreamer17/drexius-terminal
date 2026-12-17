@@ -146,12 +146,13 @@ pub async fn tailscale_detect_cli() -> AppResult<Option<Vec<TailscaleDevice>>> {
     {
         use tokio::process::Command;
 
+        let mut cmd = Command::new("tailscale");
+        crate::child_env::sanitize(&mut cmd);
+        cmd.arg("status").arg("--json");
+
         let output = match tokio::time::timeout(
             Duration::from_secs(5),
-            Command::new("tailscale")
-                .arg("status")
-                .arg("--json")
-                .output(),
+            cmd.output(),
         )
         .await
         {

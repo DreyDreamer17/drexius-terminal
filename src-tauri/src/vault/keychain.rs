@@ -450,6 +450,7 @@ fn keychain_generate_key_sync(
     let cmt = comment.unwrap_or_else(|| "drexius-generated-key".into());
 
     let mut cmd = std::process::Command::new("ssh-keygen");
+    crate::child_env::sanitize(&mut cmd);
     cmd.arg("-t").arg(algo);
     cmd.arg("-N").arg(&pass);
     cmd.arg("-C").arg(&cmt);
@@ -486,6 +487,7 @@ fn keychain_generate_key_sync(
 
     // Compute fingerprint via ssh-keygen -lf
     let mut fp_cmd = std::process::Command::new("ssh-keygen");
+    crate::child_env::sanitize(&mut fp_cmd);
     fp_cmd.arg("-lf").arg(&pub_path);
     let fingerprint = if let Ok(output) = fp_cmd.output() {
         let s = String::from_utf8_lossy(&output.stdout).trim().to_string();

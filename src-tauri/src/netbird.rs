@@ -207,12 +207,13 @@ pub async fn netbird_detect_cli() -> AppResult<Option<Vec<NetbirdDevice>>> {
     {
         use tokio::process::Command;
 
+        let mut cmd = Command::new("netbird");
+        crate::child_env::sanitize(&mut cmd);
+        cmd.arg("status").arg("--json");
+
         let output = match tokio::time::timeout(
             Duration::from_secs(5),
-            Command::new("netbird")
-                .arg("status")
-                .arg("--json")
-                .output(),
+            cmd.output(),
         )
         .await
         {

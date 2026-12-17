@@ -229,7 +229,9 @@ impl DeployTarget {
             Self::Local => {
                 // Execute via `sh -c ... 2>&1` so stdout & stderr preserve chronological order
                 // and stdin is closed so commands never block waiting for user input.
-                let out = Command::new("sh")
+                let mut command = Command::new("sh");
+                crate::child_env::sanitize(&mut command);
+                let out = command
                     .args(["-c", &format!("sh -c {q_wrapped} 2>&1")])
                     .stdin(Stdio::null())
                     .output()

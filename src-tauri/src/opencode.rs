@@ -125,11 +125,12 @@ pub async fn opencode_detect() -> Result<OpencodeStatus, String> {
     let mut other_models = Vec::new();
 
     // Query all models from `opencode models` (unfiltered)
+    let mut detect_cmd = tokio::process::Command::new(&bin_path);
+    crate::child_env::sanitize(&mut detect_cmd);
+    detect_cmd.arg("models");
     let query_res = tokio::time::timeout(
         std::time::Duration::from_secs(8),
-        tokio::process::Command::new(&bin_path)
-            .arg("models")
-            .output(),
+        detect_cmd.output(),
     )
     .await;
 
@@ -1264,6 +1265,7 @@ async fn opencode_stream_local(
     let perm_json = get_permission_config(autonomous);
 
     let mut cmd = tokio::process::Command::new(&bin_path);
+    crate::child_env::sanitize(&mut cmd);
     cmd.arg("run")
         .arg("--format")
         .arg("json")

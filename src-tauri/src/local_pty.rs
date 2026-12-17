@@ -208,6 +208,7 @@ pub fn local_pty_spawn(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(detect_default_shell);
     let mut cmd = CommandBuilder::new(&shell_path);
+    crate::child_env::sanitize(&mut cmd);
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
 

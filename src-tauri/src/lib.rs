@@ -1,6 +1,7 @@
 //! DrexiusTerminal Rust core — wires state + IPC commands into the Tauri runtime.
 
 mod ai_client;
+mod child_env;
 mod cloud_sync;
 mod deploy;
 mod docker;
@@ -387,6 +388,8 @@ pub fn run() {
             popout::popout_close_window,
             popout::popout_get_bounds,
             popout::popout_list_windows,
+            // external URL opener (AppImage-sanitized on Linux)
+            child_env::open_external_url,
         ])
         .run(tauri::generate_context!())
         .expect("error while running DrexiusTerminal");

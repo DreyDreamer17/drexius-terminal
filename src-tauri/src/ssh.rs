@@ -396,16 +396,20 @@ fn connect_proxy_command(
             let _ = client_stream.set_nodelay(true);
 
             #[cfg(not(target_os = "windows"))]
-            let mut child = match std::process::Command::new("/bin/sh")
-                .arg("-c")
-                .arg(&expanded)
-                .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::inherit())
-                .spawn()
-            {
-                Ok(c) => c,
-                Err(_) => return,
+            let mut child = {
+                let mut cmd = std::process::Command::new("/bin/sh");
+                crate::child_env::sanitize(&mut cmd);
+                match cmd
+                    .arg("-c")
+                    .arg(&expanded)
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::inherit())
+                    .spawn()
+                {
+                    Ok(c) => c,
+                    Err(_) => return,
+                }
             };
 
             #[cfg(target_os = "windows")]

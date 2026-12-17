@@ -47,7 +47,9 @@ fn exec_on_target(
     vault: &State<'_, Vault>,
 ) -> AppResult<String> {
     if host_id == "__local__" || host_id.is_empty() || host_id == "local" {
-        let out = Command::new("sh")
+        let mut command = Command::new("sh");
+        crate::child_env::sanitize(&mut command);
+        let out = command
             .args(["-c", cmd])
             .output()
             .map_err(|e| AppError::Other(format!("Failed to execute command locally: {e}")))?;

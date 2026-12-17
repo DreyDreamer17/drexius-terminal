@@ -9,7 +9,6 @@
 import { invoke, Channel } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { readText as tauriReadText, writeText as tauriWriteText } from '@tauri-apps/plugin-clipboard-manager';
-import { openUrl as tauriOpenUrl } from '@tauri-apps/plugin-opener';
 import { DemoShell, homeOf, vfs } from './demoShell';
 import { validateExternalUrl } from './externalUrl';
 import { commandHistoryStore, looksSensitiveCommand } from './commandHistory';
@@ -2471,7 +2470,7 @@ export const bridge = {
   async openExternalUrl(url: string): Promise<void> {
     const href = validateExternalUrl(url);
     if (isTauri) {
-      await tauriOpenUrl(href);
+      await invoke<void>('open_external_url', { url: href });
       return;
     }
     if (typeof window !== 'undefined') {
