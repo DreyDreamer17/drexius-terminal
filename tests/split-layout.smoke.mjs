@@ -151,6 +151,32 @@ try {
   // Equalize.
   await press('Control+Shift+N');
   await shot('equalized');
+
+  // Ctrl+Wheel zooms the focused terminal without scrolling its scrollback (#79).
+  const wheelZoom = await page.evaluate(async () => {
+    const { registry } = await import('/src/lib/sessions.ts');
+    const entry = registry.all().find((x) => x.term.element.getBoundingClientRect().width > 0);
+    const term = entry.term;
+    await new Promise((resolve) => term.write(Array.from({ length: 80 }, (_, i) => `zoom test ${i}\r\n`).join(''), resolve));
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const screen = term.element.querySelector('.xterm-screen');
+    const before = { fontSize: term.options.fontSize, ydisp: term.buffer.active.ydisp, baseY: term.buffer.active.baseY };
+    const up = new WheelEvent('wheel', { deltaY: -100, ctrlKey: true, bubbles: true, cancelable: true });
+    const notPrevented = screen.dispatchEvent(up);
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    const zoomed = { fontSize: term.options.fontSize, ydisp: term.buffer.active.ydisp };
+    const down = new WheelEvent('wheel', { deltaY: 100, ctrlKey: true, bubbles: true, cancelable: true });
+    screen.dispatchEvent(down);
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    const restored = term.options.fontSize;
+    return { before, zoomed, restored, defaultPrevented: up.defaultPrevented, notPrevented };
+  });
+  assert.ok(wheelZoom.before.baseY > 0, 'terminal has scrollback to scroll');
+  assert.equal(wheelZoom.defaultPrevented, true, 'Ctrl+Wheel default is prevented');
+  assert.equal(wheelZoom.notPrevented, false, 'Ctrl+Wheel event is consumed');
+  assert.ok(wheelZoom.zoomed.fontSize > wheelZoom.before.fontSize, 'Ctrl+Wheel-Up increases font size');
+  assert.equal(wheelZoom.zoomed.ydisp, wheelZoom.before.ydisp, 'Ctrl+Wheel-Up does not scroll the buffer');
+  assert.equal(wheelZoom.restored, wheelZoom.before.fontSize, 'Ctrl+Wheel-Down restores font size');
   assert.deepEqual(errors, [], `page errors: ${errors.join(' | ')}`);
   console.log('split layout smoke test passed');
 } catch (err) {

@@ -2120,13 +2120,17 @@ export const TerminalPane = memo(function TerminalPane({
     term.open(elRef.current!);
 
     // Ctrl/Cmd+Scroll wheel zooms the terminal font (VS Code / Windows Terminal convention).
-    // xterm invokes this from its own non-passive wheel listener, so preventDefault here really
-    // suppresses browser/WebView page zoom; returning false also stops xterm's own scroll.
-    // Plain wheel events (no modifier) return true and scroll the terminal as normal.
-    term.attachCustomWheelEventHandler((e: WheelEvent) => {
-      if (!(e.ctrlKey || e.metaKey)) return true;
+    // xterm 6's Viewport handles plain wheel scrolling in its SmoothScrollableElement during
+    // the target/bubble phase, before xterm's own element-level wheel listener runs
+    // attachCustomWheelEventHandler — so on Ctrl+Wheel-Up the buffer scrolled before the
+    // font changed. Intercepting in the capture phase stops the scrollable viewport first;
+    // preventDefault also suppresses browser/WebView page zoom, and stopping propagation
+    // keeps xterm from scrolling/forwarding the event. Plain wheel events pass through.
+    const handleWheelZoomCapture = (e: WheelEvent) => {
+      if (!(e.ctrlKey || e.metaKey)) return;
       e.preventDefault();
-      if (!onFontSizeChangeRef.current) return false;
+      e.stopPropagation();
+      if (e.deltaY === 0 || !onFontSizeChangeRef.current) return;
       const step = e.deltaY < 0 ? 1 : -1;
       const next = Math.max(TERMINAL_FONT_MIN, Math.min(TERMINAL_FONT_MAX, fontSizeRef.current + step));
       if (next !== fontSizeRef.current) {
@@ -2138,6 +2142,12 @@ export const TerminalPane = memo(function TerminalPane({
           wheelHudTimer.current = window.setTimeout(() => setZoomHud(null), 260);
         }, 750);
       }
+    };
+    const wheelZoomTarget = elRef.current!;
+    wheelZoomTarget.addEventListener('wheel', handleWheelZoomCapture, { capture: true, passive: false });
+    term.attachCustomWheelEventHandler((e: WheelEvent) => {
+      if (!(e.ctrlKey || e.metaKey)) return true;
+      handleWheelZoomCapture(e);
       return false;
     });
 
@@ -3108,6 +3118,7 @@ export const TerminalPane = memo(function TerminalPane({
       window.removeEventListener('keydown', handleAltSideTrack, true);
       window.removeEventListener('keyup', handleAltSideTrack, true);
       window.removeEventListener('blur', resetAltSides);
+      wheelZoomTarget.removeEventListener('wheel', handleWheelZoomCapture, true);
       elContainer?.removeEventListener('mousedown', handleMouseDownTrack, true);
       window.removeEventListener('mouseup', handleMouseUpCopy);
       helperTextarea?.removeEventListener('beforeinput', handleBeforeInput as EventListener, true);
