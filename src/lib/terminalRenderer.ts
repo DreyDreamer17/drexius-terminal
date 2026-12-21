@@ -156,6 +156,10 @@ export function canAutoFocusTerminal(
   termTextarea: FocusElementLike | null | undefined,
 ): boolean {
   if (!activeElement || activeElement === termTextarea) return true;
+  // Focus moving between terminal panes (e.g. after splitting) belongs on the active pane.
+  if (typeof activeElement.closest === 'function' && activeElement.closest('.xterm-helper-textarea')) {
+    return true;
+  }
   const tag = (activeElement.tagName || '').toUpperCase();
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || activeElement.isContentEditable) {
     return false;

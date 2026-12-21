@@ -243,6 +243,11 @@ test('forceTerminalRenderSync isolates errors from fit or xterm internals', () =
 
 test('canAutoFocusTerminal allows focusing from body/buttons/term textarea and avoids stealing dialog or input focus', () => {
   const termTextarea = { tagName: 'TEXTAREA', isContentEditable: false, closest: () => null };
+  const otherTermTextarea = {
+    tagName: 'TEXTAREA',
+    isContentEditable: false,
+    closest: (s) => (s === '.xterm-helper-textarea' ? {} : null),
+  };
   const searchInput = { tagName: 'INPUT', isContentEditable: false, closest: () => null };
   const editorDiv = { tagName: 'DIV', isContentEditable: true, closest: () => null };
   const dialogBtn = { tagName: 'BUTTON', isContentEditable: false, closest: (s) => (s.includes('[role="dialog"]') ? {} : null) };
@@ -251,6 +256,7 @@ test('canAutoFocusTerminal allows focusing from body/buttons/term textarea and a
   assert.equal(canAutoFocusTerminal(null, termTextarea), true);
   assert.equal(canAutoFocusTerminal(bodyEl, termTextarea), true);
   assert.equal(canAutoFocusTerminal(termTextarea, termTextarea), true);
+  assert.equal(canAutoFocusTerminal(otherTermTextarea, termTextarea), true);
   assert.equal(canAutoFocusTerminal(searchInput, termTextarea), false);
   assert.equal(canAutoFocusTerminal(editorDiv, termTextarea), false);
   assert.equal(canAutoFocusTerminal(dialogBtn, termTextarea), false);

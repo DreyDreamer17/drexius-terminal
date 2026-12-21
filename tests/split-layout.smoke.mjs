@@ -65,6 +65,14 @@ try {
   assert.equal((await panes()).length, 2);
   assert.equal(await page.getByText('Split with Host').count(), 0, 'no host picker opens');
   assert.equal(await page.locator('[role=separator]').count(), 1, 'one divider between two panes');
+  assert.equal(
+    await page.evaluate(() => {
+      const activePane = document.querySelector('[data-pane-id][data-pane-active="true"]');
+      return !!activePane && activePane.contains(document.activeElement);
+    }),
+    true,
+    'new split pane receives focus'
+  );
 
   // More than four panes, not snapping to a 2x2 grid: keep splitting right -> a row of five.
   for (let i = 0; i < 3; i++) await press('Control+Shift+D');
