@@ -1,5 +1,5 @@
 import { useEffect, useRef, type CSSProperties } from 'react';
-import { LayoutGrid, Search, History, Sparkles, Code2, type LucideIcon } from 'lucide-react';
+import { LayoutGrid, Search, History, Sparkles, Code2, ZoomIn, type LucideIcon } from 'lucide-react';
 import {
   scrollableAccessoryKeys,
   type TerminalModifiers,
@@ -20,7 +20,15 @@ export function TerminalAccessory({
   onKey: (data: string) => void;
   theme?: DrexiusTheme;
   /** Pane tools that used to live in the (removed) top bar; the drawers (keypad, AI, snippets, history) are owned by the app. */
-  tools?: { onKeypad: () => void; onSearch: () => void; onHistory: () => void; onAssistant?: () => void; onSnippets?: () => void };
+  tools?: {
+    onKeypad: () => void;
+    onSearch: () => void;
+    onHistory: () => void;
+    onAssistant?: () => void;
+    onSnippets?: () => void;
+    onToggleViewZoom?: () => void;
+    viewZoomActive?: boolean;
+  };
   hasSuggestion?: boolean;
   isTranslucent?: boolean;
 }) {
@@ -103,9 +111,16 @@ export function TerminalAccessory({
     );
   };
 
-  const tool = (label: string, Icon: LucideIcon, tint: string, action: () => void) => (
-    <button type="button" aria-label={label} className="nx-terminal-key nx-terminal-tool" style={{ '--nx-tool': tint } as CSSProperties}
-      onMouseDown={(e) => e.preventDefault()} onClick={action}>
+  const tool = (label: string, Icon: LucideIcon, tint: string, action: () => void, pressed?: boolean) => (
+    <button
+      type="button"
+      aria-label={label}
+      aria-pressed={pressed}
+      className={`nx-terminal-key nx-terminal-tool ${pressed ? 'nx-key-latched' : ''}`}
+      style={{ '--nx-tool': tint } as CSSProperties}
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={action}
+    >
       <Icon size={16} strokeWidth={1.9} />
     </button>
   );
@@ -132,6 +147,14 @@ export function TerminalAccessory({
             {tools.onSnippets && tool('Snippets', Code2, '#c4b5fd', tools.onSnippets)}
             {tool('Search terminal', Search, '#94a3b8', tools.onSearch)}
             {tool('Command history', History, '#94a3b8', tools.onHistory)}
+            {tools.onToggleViewZoom &&
+              tool(
+                tools.viewZoomActive ? 'Reset optical view zoom' : 'Optical view zoom (3-finger pinch)',
+                ZoomIn,
+                tools.viewZoomActive ? accentColor : '#94a3b8',
+                tools.onToggleViewZoom,
+                tools.viewZoomActive,
+              )}
             <span className="nx-terminal-divider" aria-hidden="true" />
           </>
         )}

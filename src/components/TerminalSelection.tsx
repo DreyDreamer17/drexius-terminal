@@ -17,6 +17,8 @@ interface Props {
   background: string;
   /** Long-press on blank space: client coordinates to anchor a paste menu to (no selection). */
   menuAt: { x: number; y: number } | null;
+  /** Bumped whenever optical view zoom/pan changes so handles stay anchored to transformed cells. */
+  transformVersion?: number;
   onCopy: (text: string) => void;
   onPaste: () => void;
   onClips: () => void;
@@ -33,7 +35,7 @@ const EDGE = 14;                 // autoscroll band at the top/bottom of the scr
  * scrolling, resizing and handle drags. Everything is positioned from xterm's buffer
  * coordinates, so it is correct for wrapped lines and scrollback.
  */
-export function TerminalSelection({ term, host, accent, background, menuAt, onCopy, onPaste, onClips, onDismiss }: Props) {
+export function TerminalSelection({ term, host, accent, background, menuAt, transformVersion, onCopy, onPaste, onClips, onDismiss }: Props) {
   const [, bump] = useState(0);
   const [dragging, setDragging] = useState(false);
   const [bubbleSize, setBubbleSize] = useState({ w: 0, h: 0 });
@@ -60,6 +62,10 @@ export function TerminalSelection({ term, host, accent, background, menuAt, onCo
     window.addEventListener('resize', tick);
     return () => { subs.forEach((d) => d.dispose()); window.removeEventListener('resize', tick); };
   }, [term]);
+
+  useEffect(() => {
+    if (transformVersion !== undefined) bump((n) => n + 1);
+  }, [transformVersion]);
 
   const metrics = useCallback(() => {
     const screen = host?.querySelector('.xterm-screen');
@@ -182,8 +188,11 @@ export function TerminalSelection({ term, host, accent, background, menuAt, onCo
     d.lastY = e.clientY - effectiveOffsetY;
     const cell = cellAt(d.lastX, d.lastY);
     if (cell) applyRange(d.anchor, cell);
-    // Dragging past the screen edge scrolls the buffer and keeps extending the selection.
-    const direction = d.lastY < m.screen.top + EDGE ? -1 : d.lastY > m.screen.bottom - EDGE ? 1 : 0;
+    // Dragging past the visible screen edge scrolls the buffer and keeps extending the selection.
+    // Clamp against `host` too so mobile optical view zoom still autoscrolls at the visible top/bottom edges.
+    const visibleTop = Math.max(m.host.top, m.screen.top);
+    const visibleBottom = Math.min(m.host.bottom, m.screen.bottom);
+    const direction = d.lastY < visibleTop + EDGE ? -1 : d.lastY > visibleBottom - EDGE ? 1 : 0;
     if (!direction) { stopAutoscroll(); return; }
     if (d.timer) return;
     d.timer = window.setInterval(() => {

@@ -699,6 +699,30 @@ button:focus-visible, select:focus-visible, [tabindex]:focus-visible { outline: 
   .nx-zoom-hud-glyph { font: 600 13px/1 var(--font-sans); color: var(--nx-accent); letter-spacing: .02em; }
   .nx-zoom-hud-size { font: 600 22px/1 var(--font-mono); font-variant-numeric: tabular-nums; }
   .nx-zoom-hud-unit { font: 500 11px/1 var(--font-sans); color: #94a3b8; }
+  /* Floating mobile optical view zoom pill: stays compact in top-right while zoomed (> 1x). */
+  .nx-view-zoom-pill {
+    position: absolute; top: 10px; right: 10px; z-index: 30;
+    display: inline-flex; align-items: center; gap: 2px;
+    padding: 3px 4px; border-radius: 999px; border: 1px solid color-mix(in srgb, var(--nx-accent) 40%, transparent);
+    box-shadow: 0 10px 28px rgb(0 0 0 / .45), inset 0 1px 0 rgb(255 255 255 / .08);
+    backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+    animation: nx-pop-in .14s ease-out;
+  }
+  .nx-view-zoom-btn {
+    display: grid; place-items: center; width: 32px; height: 32px; border-radius: 999px;
+    color: #cbd5e1; transition: background .12s ease, color .12s ease, transform .12s ease;
+  }
+  .nx-view-zoom-btn:active { background: color-mix(in srgb, var(--nx-accent) 20%, transparent); color: var(--nx-accent); transform: scale(.92); }
+  .nx-view-zoom-readout {
+    min-width: 34px; text-align: center; font: 600 11.5px/1 var(--font-mono);
+    font-variant-numeric: tabular-nums; color: var(--nx-accent); user-select: none;
+  }
+  .nx-view-zoom-reset {
+    display: inline-flex; align-items: center; gap: 4px; height: 30px; padding: 0 9px;
+    border-radius: 999px; font: 600 11px/1 var(--font-mono); color: #e2e8f0;
+    transition: background .12s ease, color .12s ease, transform .12s ease;
+  }
+  .nx-view-zoom-reset:active { background: color-mix(in srgb, var(--nx-accent) 22%, transparent); color: var(--nx-accent); transform: scale(.94); }
   /* Native-style text selection: drag handles at the selection edges + floating action bubble. */
   .nx-sel-layer { position: absolute; inset: 0; z-index: 25; pointer-events: none; }
   .nx-sel-handle { position: absolute; width: 44px; height: 44px; pointer-events: auto; touch-action: none; }
@@ -949,4 +973,21 @@ button:focus-visible, select:focus-visible, [tabindex]:focus-visible { outline: 
 @keyframes node-connect { from { opacity: 0; transform: scale(.45); } to { opacity: 1; transform: scale(1); } }
 @keyframes wordmark-arrive { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
 @keyframes network-breathe { 0%, 100% { opacity: .45; } 50% { opacity: 1; } }
+
+/* ─── Desktop Cursor-Following Terminal Magnifying Lens ─────────────────────── */
+.nx-magnifier-lens {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 45;
+  pointer-events: none;
+  user-select: none;
+  overflow: hidden;
+  border-radius: 16px;
+  will-change: transform, opacity;
+  transition: opacity 120ms ease;
+}
+
+[data-theme="light"] .nx-view-zoom-btn { color: #334155; }
+[data-theme="light"] .nx-view-zoom-reset { color: #0f172a; }
 

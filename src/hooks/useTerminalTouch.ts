@@ -1,4 +1,4 @@
-import { useEffect, type RefObject } from 'react';
+import { useEffect, useRef, type RefObject } from 'react';
 import type { Terminal } from '@xterm/xterm';
 import {
   ALT_KEY_ROW_MULTIPLIER,
@@ -10,6 +10,7 @@ import {
   resolveTouchCoastVelocity,
   smoothTouchVelocity,
 } from '../lib/mobileTerminal';
+import { computeMultiTouchGeometry } from '../lib/terminalMagnifier';
 
 /** Trigger before Android WebView's ~400–500ms native long-press `contextmenu`/`touchcancel`. */
 const LONG_PRESS_MS = 380;
@@ -23,23 +24,41 @@ export type TerminalTouchGesture =
   | { kind: 'touch'; x: number; y: number }   // any finger down — dismisses floating UI
   | { kind: 'select'; x: number; y: number }  // long-press on a word: it is now selected
   | { kind: 'menu'; x: number; y: number }    // long-press on blank space: offer paste / select all
-  // two-finger pinch: `scale` is the current finger distance over the distance at 'start'
-  | { kind: 'pinch'; phase: 'start' | 'move' | 'end'; scale: number; x: number; y: number };
+  // two-finger pinch (font size): `scale` is the current finger distance over the distance at 'start'.
+  // `phase: 'cancel'` fires when a third finger lands mid-gesture so font size is not committed.
+  | { kind: 'pinch'; phase: 'start' | 'move' | 'end' | 'cancel'; scale: number; x: number; y: number }
+  // three-finger pinch (or two-finger pinch when optical view zoom is active): zooms & pans
+  // the terminal viewport visually without changing font size or reflowing columns/rows.
+  | { kind: 'viewZoom'; phase: 'start' | 'move' | 'end'; spread: number; x: number; y: number; fingers: number };
+
+export interface TerminalTouchOptions {
+  /** When true, a 2-finger pinch controls optical view zoom instead of font-size resize. */
+  twoFingerViewZoom?: boolean;
+  /** Returns true while the pane is optically zoomed (`scale > 1`). */
+  isViewZoomed?: () => boolean;
+  /** Pans the optically zoomed viewport by finger delta `(dx, dy)` and returns unconsumed vertical delta. */
+  onPanView?: (dx: number, dy: number) => number;
+}
 
 /** Capture touch scroll before xterm's own handler to avoid double scrolling.
  * Supports:
  * - Native scrollback in normal shell buffers
  * - SGR / DEC mouse wheel events and direct tap-clicks in interactive TUIs (OpenCode, lazygit, htop, etc.)
  * - Cursor key scrolling in non-mouse alternate buffers (less, man, etc.)
- * - Pinch-to-zoom font scaling
+ * - Two-finger pinch-to-zoom font scaling
+ * - Three-finger pinch (and optional 2-finger mode) optical viewport zoom & pan without reflow
  * - Long-press for selection or context menu
  */
 export function useTerminalTouch(
   element: RefObject<HTMLDivElement | null>,
   terminal: RefObject<Terminal | null>,
   enabled: boolean,
-  onGesture: (gesture: TerminalTouchGesture) => void
+  onGesture: (gesture: TerminalTouchGesture) => void,
+  options?: TerminalTouchOptions
 ) {
+  const optionsRef = useRef(options);
+  optionsRef.current = options;
+
   useEffect(() => {
     const el = element.current,
       term = terminal.current;
@@ -80,10 +99,12 @@ export function useTerminalTouch(
       };
     }
 
-    // Pinch state
+    // Pinch & optical view-zoom state
     let pinchBase = 0,
       pinchScale = 1,
       pinching = false,
+      viewZooming = false,
+      viewZoomMinFingers = 3,
       settling = false;
 
     const stop = () => {
@@ -92,6 +113,14 @@ export function useTerminalTouch(
       cancelAnimationFrame(drainFrame);
       coastFrame = 0;
       drainFrame = 0;
+    };
+
+    const touchPoints = (t: TouchList) => {
+      const pts: { x: number; y: number }[] = [];
+      for (let i = 0; i < t.length; i++) {
+        pts.push({ x: t[i].clientX, y: t[i].clientY });
+      }
+      return pts;
     };
 
     const pinchGeometry = (t: TouchList) => ({
@@ -111,6 +140,22 @@ export function useTerminalTouch(
       pinching = true;
       settling = true;
       onGesture({ kind: 'pinch', phase: 'start', scale: 1, x: g.x, y: g.y });
+    };
+
+    const beginViewZoom = (t: TouchList, minFingers: number) => {
+      stop();
+      velocity = 0;
+      moved = false;
+      held = false;
+      if (pinching) {
+        pinching = false;
+        onGesture({ kind: 'pinch', phase: 'cancel', scale: 1, x: 0, y: 0 });
+      }
+      const g = computeMultiTouchGeometry(touchPoints(t));
+      viewZooming = true;
+      viewZoomMinFingers = minFingers;
+      settling = true;
+      onGesture({ kind: 'viewZoom', phase: 'start', spread: g.spread, x: g.x, y: g.y, fingers: t.length });
     };
 
     const rowHeight = () =>
@@ -278,14 +323,21 @@ export function useTerminalTouch(
 
     const start = (e: TouchEvent) => {
       lastTouchAt = Date.now();
-      if (e.touches.length === 2) {
+      if (e.touches.length >= 3) {
         touchActive = false;
-        beginPinch(e.touches);
+        // 3+ fingers always drives optical view zoom (and promotes cleanly if 2 fingers landed first).
+        beginViewZoom(e.touches, 3);
         return;
       }
-      if (e.touches.length > 2) {
+      if (e.touches.length === 2) {
         touchActive = false;
-        stop();
+        const useViewZoom =
+          !!optionsRef.current?.twoFingerViewZoom || !!optionsRef.current?.isViewZoomed?.();
+        if (useViewZoom) {
+          beginViewZoom(e.touches, 2);
+        } else {
+          beginPinch(e.touches);
+        }
         return;
       }
       stop();
@@ -301,7 +353,7 @@ export function useTerminalTouch(
       onGesture({ kind: 'touch', x: startX, y: startY });
 
       hold = window.setTimeout(() => {
-        if (!touchActive || moved || pinching) return;
+        if (!touchActive || moved || pinching || viewZooming) return;
         held = true;
         // Allow long-press word selection (with draggable handles + Copy bubble) even inside
         // mouse-tracking TUIs (OpenCode, Neovim, tmux, htop, lazygit). Blank space falls back
@@ -312,7 +364,14 @@ export function useTerminalTouch(
 
     const move = (e: TouchEvent) => {
       lastTouchAt = Date.now();
-      if (pinching && e.touches.length >= 2) {
+      if (viewZooming && e.touches.length >= viewZoomMinFingers) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        const g = computeMultiTouchGeometry(touchPoints(e.touches));
+        onGesture({ kind: 'viewZoom', phase: 'move', spread: g.spread, x: g.x, y: g.y, fingers: e.touches.length });
+        return;
+      }
+      if (pinching && e.touches.length === 2) {
         e.preventDefault();
         e.stopImmediatePropagation();
         const g = pinchGeometry(e.touches);
@@ -335,12 +394,28 @@ export function useTerminalTouch(
       e.stopImmediatePropagation();
       if (!held) {
         const now = performance.now();
-        const delta = lastY - y;
-        velocity = smoothTouchVelocity(velocity, delta, now - lastTime);
-        scroll(delta, x, y);
-        lastX = x;
-        lastY = y;
-        lastTime = now;
+        if (optionsRef.current?.isViewZoomed?.() && optionsRef.current?.onPanView) {
+          const dx = x - lastX;
+          const dy = y - lastY;
+          const overflowY = optionsRef.current.onPanView(dx, dy);
+          if (overflowY !== 0) {
+            const scrollDelta = -overflowY;
+            velocity = smoothTouchVelocity(velocity, scrollDelta, now - lastTime);
+            scroll(scrollDelta, x, y);
+          } else {
+            velocity = 0;
+          }
+          lastX = x;
+          lastY = y;
+          lastTime = now;
+        } else {
+          const delta = lastY - y;
+          velocity = smoothTouchVelocity(velocity, delta, now - lastTime);
+          scroll(delta, x, y);
+          lastX = x;
+          lastY = y;
+          lastTime = now;
+        }
       }
     };
 
@@ -350,8 +425,17 @@ export function useTerminalTouch(
       if (e.touches.length === 0) {
         touchActive = false;
       }
+      if (viewZooming && e.touches.length < viewZoomMinFingers) {
+        viewZooming = false;
+        if (e.touches.length === 0) settling = false;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        onGesture({ kind: 'viewZoom', phase: 'end', spread: 0, x: 0, y: 0, fingers: e.touches.length });
+        return;
+      }
       if (pinching && e.touches.length < 2) {
         pinching = false;
+        if (e.touches.length === 0) settling = false;
         e.preventDefault();
         e.stopImmediatePropagation();
         onGesture({ kind: 'pinch', phase: 'end', scale: pinchScale, x: 0, y: 0 });
@@ -438,7 +522,7 @@ export function useTerminalTouch(
       e.preventDefault();
       e.stopImmediatePropagation();
       lastTouchAt = Date.now();
-      if (touchActive && !moved && !held && !pinching) {
+      if (touchActive && !moved && !held && !pinching && !viewZooming) {
         clearTimeout(hold);
         held = true;
         selectWord(startX, startY);
@@ -446,11 +530,15 @@ export function useTerminalTouch(
     };
 
     const cancel = () => {
-      const wasLongHold = touchActive && !moved && !held && !pinching && performance.now() - touchStartTime >= 250;
+      const wasLongHold = touchActive && !moved && !held && !pinching && !viewZooming && performance.now() - touchStartTime >= 250;
       lastTouchAt = Date.now();
       touchActive = false;
       stop();
-      if (pinching) {
+      if (viewZooming) {
+        viewZooming = false;
+        settling = false;
+        onGesture({ kind: 'viewZoom', phase: 'end', spread: 0, x: 0, y: 0, fingers: 0 });
+      } else if (pinching) {
         pinching = false;
         settling = false;
         onGesture({ kind: 'pinch', phase: 'end', scale: pinchScale, x: 0, y: 0 });

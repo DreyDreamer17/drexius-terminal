@@ -20,8 +20,22 @@ import {
   Sparkles,
   Terminal,
   Timer,
+  ZoomIn,
 } from 'lucide-react';
-import { DEFAULT_UI_PREFERENCES, type OptionAsMetaMode, type UiPreferences } from '../../lib/settings';
+import {
+  DEFAULT_UI_PREFERENCES,
+  type MagnifierSizePreset,
+  type MobilePinchMode,
+  type OptionAsMetaMode,
+  type UiPreferences,
+} from '../../lib/settings';
+import {
+  MAGNIFIER_SIZE_PRESETS,
+  MAGNIFIER_ZOOM_MAX,
+  MAGNIFIER_ZOOM_MIN,
+  MAGNIFIER_ZOOM_STEP,
+  formatMagnifierZoom,
+} from '../../lib/terminalMagnifier';
 import type { DrexiusTheme } from '../../lib/themes';
 import { cn } from '../../utils/cn';
 import { CustomSelect } from '../CustomSelect';
@@ -378,6 +392,39 @@ export function GeneralAndTerminalTab({
               <ToggleSwitch
                 checked={uiPrefs.showThemeButton}
                 onChange={(val) => updatePref('showThemeButton', val)}
+                accentColor={accentColor}
+              />
+            </div>
+
+            {/* Magnifying Lens Button Toggle */}
+            <div
+              onClick={() => updatePref('showMagnifierButton', !uiPrefs.showMagnifierButton)}
+              className={cn(
+                'flex items-center justify-between gap-3.5 rounded-xl border p-3.5 cursor-pointer transition select-none',
+                uiPrefs.showMagnifierButton
+                  ? 'border-white/15 bg-white/[0.04] hover:bg-white/[0.06] hover:border-white/20'
+                  : 'border-white/5 bg-white/[0.015] hover:bg-white/[0.03] opacity-65 hover:opacity-85'
+              )}
+            >
+              <div className="flex items-start gap-3 min-w-0 flex-1">
+                <div
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg mt-0.5 transition"
+                  style={{
+                    backgroundColor: uiPrefs.showMagnifierButton ? `${accentColor}18` : 'rgba(255,255,255,0.03)',
+                  }}
+                >
+                  <ZoomIn className="h-4 w-4 text-cyan-400" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-semibold text-white">Magnifying Lens (Top Bar)</div>
+                  <p className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">
+                    Compact icon button to toggle the cursor-following terminal magnifier
+                  </p>
+                </div>
+              </div>
+              <ToggleSwitch
+                checked={uiPrefs.showMagnifierButton}
+                onChange={(val) => updatePref('showMagnifierButton', val)}
                 accentColor={accentColor}
               />
             </div>
@@ -941,6 +988,172 @@ export function GeneralAndTerminalTab({
                 }
                 accentColor={accentColor}
               />
+            </div>
+          </div>
+        </div>
+
+        {/* Magnifying Lens & Optical View Zoom */}
+        <div className="rounded-xl border border-white/10 bg-white/[0.02] p-4 sm:p-5 space-y-4">
+          <div className="flex items-start gap-3">
+            <div
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg mt-0.5"
+              style={{ backgroundColor: `${accentColor}18`, color: accentColor }}
+            >
+              <ZoomIn className="h-4 w-4" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <h3 className="text-sm font-semibold text-white">Magnifying View &amp; Optical Zoom</h3>
+              <p className="text-xs text-slate-400 mt-0.5 leading-relaxed">
+                {mobile
+                  ? 'Three-finger pinch zooms the terminal view optically without changing font size or reflowing columns. You can also tap the magnifier icon in the terminal bar.'
+                  : 'Press Ctrl+Shift+G (or click the magnifier icon) to follow your cursor with a crisp vector magnifying lens without changing terminal font size. Use Alt+Scroll to adjust magnification on the fly.'}
+              </p>
+            </div>
+          </div>
+
+          {!mobile && (
+            <div className="space-y-4 pt-1">
+              {/* Zoom Factor Slider */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-medium text-slate-300">Lens Magnification</span>
+                  <span
+                    className="rounded-md px-2 py-0.5 font-mono text-xs font-semibold"
+                    style={{ backgroundColor: `${accentColor}18`, color: accentColor }}
+                  >
+                    {formatMagnifierZoom(uiPrefs.magnifierZoom)}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={MAGNIFIER_ZOOM_MIN}
+                  max={MAGNIFIER_ZOOM_MAX}
+                  step={MAGNIFIER_ZOOM_STEP}
+                  value={uiPrefs.magnifierZoom}
+                  onChange={(e) => updatePref('magnifierZoom', Number(e.target.value))}
+                  aria-label="Lens Magnification"
+                  className="w-full cursor-pointer accent-cyan-400"
+                  style={{ accentColor }}
+                />
+                <div className="flex justify-between font-mono text-[10px] text-slate-500">
+                  <span>{MAGNIFIER_ZOOM_MIN}×</span>
+                  <span>2.25×</span>
+                  <span>{MAGNIFIER_ZOOM_MAX}×</span>
+                </div>
+              </div>
+
+              {/* Lens Shape & Size */}
+              <div className="space-y-2">
+                <label className="text-xs font-medium text-slate-300">Lens Window Size</label>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2" role="radiogroup" aria-label="Lens window size">
+                  {(Object.keys(MAGNIFIER_SIZE_PRESETS) as MagnifierSizePreset[]).map((presetId) => {
+                    const spec = MAGNIFIER_SIZE_PRESETS[presetId];
+                    const selected = uiPrefs.magnifierSize === presetId;
+                    return (
+                      <button
+                        key={presetId}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        onClick={() => updatePref('magnifierSize', presetId)}
+                        className={cn(
+                          'flex flex-col items-start rounded-lg border px-3 py-2 text-left transition cursor-pointer',
+                          selected
+                            ? 'text-white shadow-sm'
+                            : 'border-white/10 bg-white/[0.02] text-slate-400 hover:text-white hover:border-white/20'
+                        )}
+                        style={
+                          selected
+                            ? {
+                                borderColor: `${accentColor}80`,
+                                backgroundColor: `${accentColor}16`,
+                                color: accentColor,
+                              }
+                            : undefined
+                        }
+                      >
+                        <span className="text-xs font-semibold">{spec.label}</span>
+                        <span className="text-[10px] text-slate-400 leading-tight mt-0.5">{spec.hint}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Auto-follow typing cursor */}
+              <div
+                onClick={() => updatePref('magnifierFollowCursor', !uiPrefs.magnifierFollowCursor)}
+                className={cn(
+                  'flex items-center justify-between gap-3.5 rounded-xl border p-3.5 cursor-pointer transition select-none',
+                  uiPrefs.magnifierFollowCursor
+                    ? 'border-white/15 bg-white/[0.04] hover:bg-white/[0.06]'
+                    : 'border-white/5 bg-white/[0.015] opacity-75'
+                )}
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-semibold text-white">Auto-Follow Typing Cursor</div>
+                  <p className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">
+                    Smoothly snaps the lens onto the terminal text cursor while typing, and returns to the mouse pointer as soon as you move it.
+                  </p>
+                </div>
+                <ToggleSwitch
+                  checked={uiPrefs.magnifierFollowCursor}
+                  onChange={(val) => updatePref('magnifierFollowCursor', val)}
+                  accentColor={accentColor}
+                />
+              </div>
+            </div>
+          )}
+
+          {/* Mobile Two-Finger Pinch Behavior */}
+          <div className="space-y-2 pt-1">
+            <label className="text-xs font-medium text-slate-300">
+              {mobile ? 'Two-Finger Pinch Gesture' : 'Mobile Two-Finger Pinch Gesture'}
+            </label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2" role="radiogroup" aria-label="Mobile two-finger pinch mode">
+              {(
+                [
+                  {
+                    value: 'font',
+                    label: 'Resize Font Size',
+                    hint: '2 fingers change font · 3 fingers optically zoom view',
+                  },
+                  {
+                    value: 'view',
+                    label: 'Optical View Zoom',
+                    hint: '2 or 3 fingers zoom & pan view without font reflow',
+                  },
+                ] as { value: MobilePinchMode; label: string; hint: string }[]
+              ).map((opt) => {
+                const selected = uiPrefs.mobilePinchMode === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    onClick={() => updatePref('mobilePinchMode', opt.value)}
+                    className={cn(
+                      'flex flex-col items-start rounded-lg border px-3 py-2.5 text-left transition cursor-pointer',
+                      selected
+                        ? 'text-white shadow-sm'
+                        : 'border-white/10 bg-white/[0.02] text-slate-400 hover:text-white hover:border-white/20'
+                    )}
+                    style={
+                      selected
+                        ? {
+                            borderColor: `${accentColor}80`,
+                            backgroundColor: `${accentColor}16`,
+                            color: accentColor,
+                          }
+                        : undefined
+                    }
+                  >
+                    <span className="text-xs font-semibold">{opt.label}</span>
+                    <span className="text-[10px] text-slate-400 leading-tight mt-0.5">{opt.hint}</span>
+                  </button>
+                );
+              })}
             </div>
           </div>
         </div>

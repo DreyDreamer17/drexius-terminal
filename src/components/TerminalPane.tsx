@@ -63,6 +63,9 @@ import {
   Columns2,
   Rows2,
   GripVertical,
+  ZoomIn,
+  ZoomOut,
+  RotateCcw,
 } from 'lucide-react';
 import { bridge, isBridgeError, isTauri } from '../lib/bridge';
 import { parseOsFromBanner } from '../lib/os';
@@ -102,6 +105,20 @@ import { ClipboardModal } from './ClipboardModal';
 import { CommandSearchModal } from './CommandSearchModal';
 import { BackPriority } from '../lib/backNavigation';
 import { useBackHandler } from '../hooks/useBackHandler';
+import {
+  IDENTITY_VIEW_TRANSFORM,
+  MOBILE_VIEW_ZOOM_MAX,
+  MOBILE_VIEW_ZOOM_MIN,
+  MOBILE_VIEW_ZOOM_SNAP_THRESHOLD,
+  MOBILE_VIEW_ZOOM_STEP,
+  clampMobileViewTransform,
+  finalizeMobileViewTransform,
+  panMobileViewTransform,
+  stepMobileViewZoom,
+  zoomMobileViewAroundCenter,
+  type MobilePinchMode,
+  type MobileViewTransform,
+} from '../lib/terminalMagnifier';
 import {
   formatOsc11BackgroundResponse,
   getTerminalWallpaperStyles,
@@ -282,6 +299,8 @@ interface Props {
   wallpaperOpacity?: number;
   /** Phone pinch-to-zoom commits the new size here (the app owns and persists the setting). */
   onFontSizeChange?: (size: number) => void;
+  /** Mobile only: what 2-finger pinch does when not already optically zoomed (3-finger pinch always optically zooms). */
+  mobilePinchMode?: MobilePinchMode;
   /** Invoked whenever the terminal working directory is resolved or updated. */
   onCwdChange?: (cwd: string) => void;
   lineHeight?: number;
@@ -362,6 +381,7 @@ export const TerminalPane = memo(function TerminalPane({
   terminalWallpaper = '',
   wallpaperOpacity = 0.25,
   onFontSizeChange,
+  mobilePinchMode = 'font',
   lineHeight = 1.0,
   active,
   splashVisible = false,
@@ -389,6 +409,7 @@ export const TerminalPane = memo(function TerminalPane({
 }: Props) {
   const elRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  const paneRootRef = useRef<HTMLDivElement>(null);
   const [ghostPos, setGhostPos] = useState<{ x: number; y: number; cellHeight: number; containerHeight: number } | null>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
@@ -402,6 +423,8 @@ export const TerminalPane = memo(function TerminalPane({
   const retryRef = useRef(0);
   const genRef = useRef(0);
   const onDataRef = useRef(onData);
+  const onFocusRef = useRef(onFocus);
+  onFocusRef.current = onFocus;
   const toastRef = useRef(toast);
   toastRef.current = toast;
   const updateRef = useRef<(patch: Parameters<typeof registry.patch>[1]) => void>(() => {});
@@ -415,6 +438,22 @@ export const TerminalPane = memo(function TerminalPane({
   splashVisibleRef.current = splashVisible;
   const themeRef = useRef(theme);
   themeRef.current = theme;
+  const fontFamilyRef = useRef(fontFamily);
+  fontFamilyRef.current = fontFamily;
+  const customFontFamilyRef = useRef(customFontFamily);
+  customFontFamilyRef.current = customFontFamily;
+  const fontWeightRef = useRef(fontWeight);
+  fontWeightRef.current = fontWeight;
+  const letterSpacingRef = useRef(letterSpacing);
+  letterSpacingRef.current = letterSpacing;
+  const terminalWallpaperRef = useRef(terminalWallpaper);
+  terminalWallpaperRef.current = terminalWallpaper;
+  const wallpaperOpacityRef = useRef(wallpaperOpacity);
+  wallpaperOpacityRef.current = wallpaperOpacity;
+  const terminalOpacityRef = useRef(terminalOpacity);
+  terminalOpacityRef.current = terminalOpacity;
+  const terminalBlurRef = useRef(terminalBlur);
+  terminalBlurRef.current = terminalBlur;
   const isTranslucentRef = useRef(!!terminalWallpaper || (terminalOpacity !== undefined && terminalOpacity < 1));
   isTranslucentRef.current = !!terminalWallpaper || (terminalOpacity !== undefined && terminalOpacity < 1);
   const mobileRef = useRef(false);
@@ -1889,6 +1928,200 @@ export const TerminalPane = memo(function TerminalPane({
     },
     BackPriority.SUBVIEW,
   );
+  // Mobile optical viewport zoom & pan (3-finger pinch, or 2-finger pinch when zoomed/enabled):
+  // scales & pans the terminal visually via GPU-composited CSS transform without changing font size
+  // or reflowing cols/rows, so wide tables and TUIs stay completely intact.
+  const viewZoomRef = useRef<MobileViewTransform>(IDENTITY_VIEW_TRANSFORM);
+  const viewZoomGestureRef = useRef<{
+    startTransform: MobileViewTransform;
+    startSpread: number;
+    startCentroid: { x: number; y: number };
+    resetTimer: number;
+    hudTimer: number;
+  }>({
+    startTransform: IDENTITY_VIEW_TRANSFORM,
+    startSpread: 1,
+    startCentroid: { x: 0, y: 0 },
+    resetTimer: 0,
+    hudTimer: 0,
+  });
+  const [viewZoomScale, setViewZoomScale] = useState(1);
+  const [viewZoomMode, setViewZoomMode] = useState(false);
+  const [viewZoomHud, setViewZoomHud] = useState<{ scale: number; leaving: boolean } | null>(null);
+  const [selectionTransformVersion, setSelectionTransformVersion] = useState(0);
+
+  const applyViewTransform = useCallback((next: MobileViewTransform, animate = false) => {
+    const el = elRef.current;
+    const g = viewZoomGestureRef.current;
+    window.clearTimeout(g.resetTimer);
+    viewZoomRef.current = next;
+
+    const roundedScale = next.scale <= 1.001 ? 1 : Math.round(next.scale * 100) / 100;
+    setViewZoomScale((prev) => (prev === roundedScale ? prev : roundedScale));
+
+    if (el) {
+      if (next.scale <= 1.001) {
+        if (animate && el.style.transform) {
+          el.style.transition = 'transform 160ms cubic-bezier(.2,.8,.2,1)';
+          el.style.transformOrigin = '0 0';
+          el.style.transform = 'translate3d(0px, 0px, 0) scale(1)';
+          g.resetTimer = window.setTimeout(() => {
+            if (viewZoomRef.current.scale <= 1.001 && elRef.current) {
+              elRef.current.style.transition = '';
+              elRef.current.style.transform = '';
+              elRef.current.style.transformOrigin = '';
+              elRef.current.style.willChange = '';
+            }
+          }, 170);
+        } else {
+          el.style.transition = '';
+          el.style.transform = '';
+          el.style.transformOrigin = '';
+          el.style.willChange = '';
+        }
+      } else {
+        el.style.transition = animate ? 'transform 160ms cubic-bezier(.2,.8,.2,1)' : 'none';
+        el.style.transformOrigin = '0 0';
+        el.style.willChange = 'transform';
+        el.style.transform = `translate3d(${next.panX}px, ${next.panY}px, 0) scale(${next.scale})`;
+      }
+    }
+
+    if (termRef.current?.hasSelection()) {
+      setSelectionTransformVersion((v) => v + 1);
+    }
+  }, []);
+
+  const resetViewZoom = useCallback(
+    (animate = true) => {
+      const g = viewZoomGestureRef.current;
+      window.clearTimeout(g.hudTimer);
+      setViewZoomMode(false);
+      applyViewTransform(IDENTITY_VIEW_TRANSFORM, animate);
+      setViewZoomHud((h) => (h ? { ...h, leaving: true } : null));
+      g.hudTimer = window.setTimeout(() => setViewZoomHud(null), 220);
+    },
+    [applyViewTransform],
+  );
+
+  const stepMobileViewZoomBy = useCallback(
+    (direction: 1 | -1) => {
+      const box = containerRef.current;
+      if (!box) return;
+      const rect = box.getBoundingClientRect();
+      const targetScale =
+        direction > 0
+          ? Math.min(MOBILE_VIEW_ZOOM_MAX, Math.round((viewZoomRef.current.scale + MOBILE_VIEW_ZOOM_STEP) * 100) / 100)
+          : Math.max(MOBILE_VIEW_ZOOM_MIN, Math.round((viewZoomRef.current.scale - MOBILE_VIEW_ZOOM_STEP) * 100) / 100);
+      if (targetScale < MOBILE_VIEW_ZOOM_SNAP_THRESHOLD) {
+        resetViewZoom(true);
+        return;
+      }
+      const next = zoomMobileViewAroundCenter(viewZoomRef.current, targetScale, rect.width, rect.height);
+      applyViewTransform(next, true);
+    },
+    [applyViewTransform, resetViewZoom],
+  );
+
+  const toggleMobileViewZoom = useCallback(() => {
+    if (viewZoomRef.current.scale > 1.01 || viewZoomMode) {
+      resetViewZoom(true);
+      return;
+    }
+    const box = containerRef.current;
+    if (!box) return;
+    const rect = box.getBoundingClientRect();
+    setViewZoomMode(true);
+    const next = zoomMobileViewAroundCenter(IDENTITY_VIEW_TRANSFORM, 1.6, rect.width, rect.height);
+    applyViewTransform(next, true);
+  }, [viewZoomMode, applyViewTransform, resetViewZoom]);
+
+  const onViewZoom = useCallback(
+    (phase: 'start' | 'move' | 'end', spread: number, x: number, y: number) => {
+      const box = containerRef.current;
+      if (!box) return;
+      const rect = box.getBoundingClientRect();
+      const g = viewZoomGestureRef.current;
+
+      if (phase === 'start') {
+        window.clearTimeout(g.resetTimer);
+        window.clearTimeout(g.hudTimer);
+        g.startTransform = { ...viewZoomRef.current };
+        g.startSpread = Math.max(12, spread);
+        g.startCentroid = { x, y };
+        const scale = Math.round(g.startTransform.scale * 10) / 10;
+        setViewZoomHud({ scale, leaving: false });
+        return;
+      }
+
+      if (phase === 'move') {
+        const next = stepMobileViewZoom({
+          startTransform: g.startTransform,
+          startSpread: g.startSpread,
+          startCentroid: g.startCentroid,
+          currentSpread: spread,
+          currentCentroid: { x, y },
+          viewportLeft: rect.left,
+          viewportTop: rect.top,
+          viewportWidth: rect.width,
+          viewportHeight: rect.height,
+        });
+        applyViewTransform(next, false);
+        const rounded = Math.round(next.scale * 10) / 10;
+        setViewZoomHud((h) => (h && h.scale === rounded && !h.leaving ? h : { scale: rounded, leaving: false }));
+        return;
+      }
+
+      const finalized = finalizeMobileViewTransform(viewZoomRef.current, rect.width, rect.height);
+      if (finalized.scale <= 1.001) {
+        setViewZoomMode(false);
+        applyViewTransform(IDENTITY_VIEW_TRANSFORM, true);
+        setViewZoomHud({ scale: 1, leaving: false });
+      } else {
+        applyViewTransform(finalized, false);
+        setViewZoomHud({ scale: Math.round(finalized.scale * 10) / 10, leaving: false });
+      }
+      g.hudTimer = window.setTimeout(() => {
+        setViewZoomHud((h) => (h ? { ...h, leaving: true } : null));
+        g.hudTimer = window.setTimeout(() => setViewZoomHud(null), 220);
+      }, 180);
+    },
+    [applyViewTransform],
+  );
+
+  const onPanView = useCallback(
+    (dx: number, dy: number): number => {
+      const box = containerRef.current;
+      if (!box || viewZoomRef.current.scale <= 1.001) return dy;
+      const rect = box.getBoundingClientRect();
+      const { transform, overflowY } = panMobileViewTransform(
+        viewZoomRef.current,
+        dx,
+        dy,
+        rect.width,
+        rect.height,
+      );
+      applyViewTransform(transform, false);
+      return overflowY;
+    },
+    [applyViewTransform],
+  );
+
+  const isViewZoomed = useCallback(() => viewZoomRef.current.scale > 1.001, []);
+
+  useBackHandler(
+    mobile && active && (viewZoomScale > 1.01 || viewZoomMode),
+    () => resetViewZoom(true),
+    BackPriority.SUBVIEW,
+  );
+
+  useEffect(() => {
+    return () => {
+      window.clearTimeout(viewZoomGestureRef.current.resetTimer);
+      window.clearTimeout(viewZoomGestureRef.current.hudTimer);
+    };
+  }, []);
+
   // Pinch-to-zoom. While the fingers move the terminal is only *transformed* (a composited CSS
   // scale anchored bottom-left, so the prompt stays put and nothing reflows mid-gesture); on
   // release the preview eases onto the nearest whole font size, which is then committed and the
@@ -1898,9 +2131,17 @@ export const TerminalPane = memo(function TerminalPane({
   const fontSizeRef = useRef(fontSize); fontSizeRef.current = fontSize;
   const onFontSizeChangeRef = useRef(onFontSizeChange); onFontSizeChangeRef.current = onFontSizeChange;
   const pinchAwaitingCommit = useRef(false);
-  const onPinch = useCallback((phase: 'start' | 'move' | 'end', scale: number) => {
+  const onPinch = useCallback((phase: 'start' | 'move' | 'end' | 'cancel', scale: number) => {
     const el = elRef.current, box = containerRef.current, p = pinch.current;
     if (!el) return;
+    if (phase === 'cancel') {
+      window.clearTimeout(p.timer); window.clearTimeout(p.hud);
+      el.style.transition = ''; el.style.transform = ''; el.style.transformOrigin = ''; el.style.willChange = '';
+      if (box) box.style.overflow = '';
+      pinchAwaitingCommit.current = false;
+      setZoomHud(null);
+      return;
+    }
     const clampScale = (s: number) => Math.max(TERMINAL_FONT_MIN / p.base, Math.min(TERMINAL_FONT_MAX / p.base, s));
     if (phase === 'start') {
       window.clearTimeout(p.timer); window.clearTimeout(p.hud);
@@ -1939,8 +2180,9 @@ export const TerminalPane = memo(function TerminalPane({
   const pinchSettleRef = useRef<(() => void) | null>(null);
   const onTouchGesture = useCallback((g: TerminalTouchGesture) => {
     if (g.kind === 'pinch') { onPinch(g.phase, g.scale); return; }
+    if (g.kind === 'viewZoom') { onViewZoom(g.phase, g.spread, g.x, g.y); return; }
     setTouchMenu(g.kind === 'menu' ? { x: g.x, y: g.y } : null);
-  }, [onPinch]);
+  }, [onPinch, onViewZoom]);
   // On phones the virtual keyboard is opened only by the explicit keyboard button:
   // xterm focuses its textarea on every tap, so the textarea carries inputmode="none"
   // (focusable, hardware keys work, no on-screen keyboard) until that button flips it.
@@ -1968,7 +2210,10 @@ export const TerminalPane = memo(function TerminalPane({
       modifiersRef.current = { ctrl: false, alt: false };
       setModifiers(modifiersRef.current); setTouchMenu(null); setConnectMenu(false);
     }
-  }, [active, mobile]);
+    if (!mobile && (viewZoomRef.current.scale > 1.001 || viewZoomMode)) {
+      resetViewZoom(false);
+    }
+  }, [active, mobile, viewZoomMode, resetViewZoom]);
 
   // Timer for the Ctrl/Cmd+wheel zoom HUD (shared with the pinch readout).
   const wheelHudTimer = useRef<number | null>(null);
@@ -2127,7 +2372,7 @@ export const TerminalPane = memo(function TerminalPane({
     // preventDefault also suppresses browser/WebView page zoom, and stopping propagation
     // keeps xterm from scrolling/forwarding the event. Plain wheel events pass through.
     const handleWheelZoomCapture = (e: WheelEvent) => {
-      if (!(e.ctrlKey || e.metaKey)) return;
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
       e.preventDefault();
       e.stopPropagation();
       if (e.deltaY === 0 || !onFontSizeChangeRef.current) return;
@@ -2647,7 +2892,7 @@ export const TerminalPane = memo(function TerminalPane({
       }
 
       // Prevent xterm from sending control sequences on workspace shift shortcuts
-      if ((e.ctrlKey || e.metaKey) && e.shiftKey && ['i', 'd', 'e', 'a', 'f', 'z', 'b', 'k', '/', 'w', 'p', 'm', 'l', 's', 'n', 'o', 't'].includes(e.key.toLowerCase()) && e.type === 'keydown') {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && ['i', 'd', 'e', 'a', 'f', 'g', 'z', 'b', 'k', '/', 'w', 'p', 'm', 'l', 's', 'n', 'o', 't'].includes(e.key.toLowerCase()) && e.type === 'keydown') {
         return false;
       }
 
@@ -3040,6 +3285,34 @@ export const TerminalPane = memo(function TerminalPane({
       refresh: () => {
         refreshTerminalRef.current({ forceResize: true });
       },
+      getMagnifierSource: () => {
+        const t = termRef.current;
+        const screenEl = elRef.current?.querySelector('.xterm-screen') as HTMLElement | null;
+        if (!t || !screenEl) return null;
+        const paneEl = paneRootRef.current;
+        const wallpaperEl =
+          (paneEl?.querySelector('[data-terminal-wallpaper-layer="image"]') as HTMLElement | null) ??
+          paneEl;
+        return {
+          paneId: pane.id,
+          term: t,
+          screenEl,
+          paneEl,
+          wallpaperEl,
+          terminalWallpaper: terminalWallpaperRef.current || '',
+          wallpaperOpacity: wallpaperOpacityRef.current ?? 0.25,
+          terminalOpacity: terminalOpacityRef.current ?? 1,
+          terminalBlur: terminalBlurRef.current ?? 0,
+          fontSize: fontSizeRef.current,
+          fontFamily: resolveTerminalFontFamily(fontFamilyRef.current, customFontFamilyRef.current),
+          fontWeight: fontWeightRef.current || '400',
+          letterSpacing: letterSpacingRef.current || 0,
+          cursorStyle: cursorStyleRef.current || 'bar',
+          theme: themeRef.current,
+          hostLabel: isLocal ? 'Local' : hostRef.current.label,
+          focusPane: () => onFocusRef.current?.(),
+        };
+      },
     });
 
     let roFrame: number | null = null;
@@ -3162,7 +3435,30 @@ export const TerminalPane = memo(function TerminalPane({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  useTerminalTouch(elRef, termRef, mobile && active, onTouchGesture);
+  useTerminalTouch(elRef, termRef, mobile && active, onTouchGesture, {
+    twoFingerViewZoom: mobilePinchMode === 'view' || viewZoomMode,
+    isViewZoomed,
+    onPanView,
+  });
+
+  // Re-clamp mobile optical view pan if orientation, keyboard, or drawer inset changes the box size.
+  const isOpticallyZoomed = viewZoomScale > 1.001;
+  useEffect(() => {
+    if (!mobile || !isOpticallyZoomed) return;
+    const reclamp = () => {
+      const box = containerRef.current;
+      if (!box || viewZoomRef.current.scale <= 1.001) return;
+      const rect = box.getBoundingClientRect();
+      applyViewTransform(clampMobileViewTransform(viewZoomRef.current, rect.width, rect.height), false);
+    };
+    reclamp();
+    window.visualViewport?.addEventListener('resize', reclamp);
+    window.addEventListener('resize', reclamp);
+    return () => {
+      window.visualViewport?.removeEventListener('resize', reclamp);
+      window.removeEventListener('resize', reclamp);
+    };
+  }, [mobile, isOpticallyZoomed, drawerInset, applyViewTransform]);
 
   // Fit once the keyboard animation/viewport resize has settled; ResizeObserver
   // handles intermediate frames. Hidden sessions keep their last valid dimensions.
@@ -3531,6 +3827,7 @@ export const TerminalPane = memo(function TerminalPane({
 
   return (
     <div
+      ref={paneRootRef}
       onMouseDown={onFocus}
       onMouseMove={(e) => {
         const near = e.clientX > e.currentTarget.getBoundingClientRect().right - 30;
@@ -3988,6 +4285,7 @@ export const TerminalPane = memo(function TerminalPane({
             accent={theme.accent || '#22d3ee'}
             background={theme.xterm.background || '#0e131d'}
             menuAt={touchMenu}
+            transformVersion={selectionTransformVersion}
             onCopy={async (text) => {
               try { await bridge.writeClipboard(text); toast('Copied'); }
               catch { toast('Clipboard access denied'); }
@@ -4008,6 +4306,59 @@ export const TerminalPane = memo(function TerminalPane({
             <span className="nx-zoom-hud-glyph">Aa</span>
             <span className="nx-zoom-hud-size">{zoomHud.size}</span>
             <span className="nx-zoom-hud-unit">px</span>
+          </div>
+        )}
+        {viewZoomHud && !zoomHud && (
+          <div className={cn('nx-zoom-hud', viewZoomHud.leaving && 'nx-zoom-hud-out')} role="status" aria-live="polite"
+            style={{ background: theme.xterm.background || '#0e131d', '--nx-accent': theme.accent || '#22d3ee' } as React.CSSProperties}>
+            <ZoomIn className="h-4 w-4 shrink-0 self-center" style={{ color: theme.accent || '#22d3ee' }} />
+            <span className="nx-zoom-hud-size">{viewZoomHud.scale.toFixed(1)}</span>
+            <span className="nx-zoom-hud-unit">× view</span>
+          </div>
+        )}
+        {mobile && active && viewZoomScale > 1.01 && !viewZoomHud && (
+          <div
+            className="nx-view-zoom-pill md:hidden"
+            role="toolbar"
+            aria-label="Optical view zoom controls"
+            onClick={(e) => e.stopPropagation()}
+            onTouchStart={(e) => e.stopPropagation()}
+            style={{
+              backgroundColor: hexToRgba(theme.xterm.background || '#0e131d', 0.9),
+              borderColor: `${theme.accent || '#22d3ee'}55`,
+              '--nx-accent': theme.accent || '#22d3ee',
+            } as React.CSSProperties}
+          >
+            <button
+              type="button"
+              aria-label="Zoom out view"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => stepMobileViewZoomBy(-1)}
+              className="nx-view-zoom-btn"
+            >
+              <ZoomOut className="h-3.5 w-3.5" />
+            </button>
+            <span className="nx-view-zoom-readout">{viewZoomScale.toFixed(1)}×</span>
+            <button
+              type="button"
+              aria-label="Zoom in view"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => stepMobileViewZoomBy(1)}
+              className="nx-view-zoom-btn"
+            >
+              <ZoomIn className="h-3.5 w-3.5" />
+            </button>
+            <span className="h-4 w-px bg-white/15" aria-hidden="true" />
+            <button
+              type="button"
+              aria-label="Reset view zoom"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => resetViewZoom(true)}
+              className="nx-view-zoom-reset"
+            >
+              <RotateCcw className="h-3 w-3" />
+              <span>1×</span>
+            </button>
           </div>
         )}
 
@@ -4201,7 +4552,15 @@ export const TerminalPane = memo(function TerminalPane({
           theme={theme}
           isTranslucent={!!terminalWallpaper || (terminalOpacity !== undefined && terminalOpacity < 1)}
           hasSuggestion={ghostSuggestions !== false && !!suggestion}
-          tools={{ onKeypad: mobileBar.onKeypad, onSearch: () => setShowSearch(v => !v), onHistory: mobileBar.onHistory, onAssistant: mobileBar.onAssistant, onSnippets: mobileBar.onSnippets }}
+          tools={{
+            onKeypad: mobileBar.onKeypad,
+            onSearch: () => setShowSearch(v => !v),
+            onHistory: mobileBar.onHistory,
+            onAssistant: mobileBar.onAssistant,
+            onSnippets: mobileBar.onSnippets,
+            onToggleViewZoom: toggleMobileViewZoom,
+            viewZoomActive: viewZoomScale > 1.01 || viewZoomMode,
+          }}
           onKey={sendAccessoryKey}
         />
       )}

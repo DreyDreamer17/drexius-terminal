@@ -4,8 +4,16 @@
  */
 
 import { normalizeOptionAsMetaMode, type OptionAsMetaMode } from './terminalInput.ts';
+import {
+  MAGNIFIER_ZOOM_DEFAULT,
+  clampMagnifierZoom,
+  normalizeMagnifierSize,
+  normalizeMobilePinchMode,
+  type MagnifierSizePreset,
+  type MobilePinchMode,
+} from './terminalMagnifier.ts';
 
-export type { OptionAsMetaMode };
+export type { OptionAsMetaMode, MagnifierSizePreset, MobilePinchMode };
 export type TerminalFontWeight = '300' | '400' | '500' | '600' | '700';
 
 export interface TerminalFontOption {
@@ -156,6 +164,7 @@ export interface UiPreferences {
   showTunnels: boolean;
   showLocalTerminal: boolean;
   showThemeButton: boolean;
+  showMagnifierButton: boolean;
   showStatusBarToggle: boolean;
   showKeychain: boolean;
   showHistory: boolean;
@@ -178,6 +187,12 @@ export interface UiPreferences {
   rightClickPaste: boolean;
   /** macOS Option key as Meta/Alt (`both` = both Option keys send ESC+key, `left`/`right` keeps the opposite key for macOS symbols, `off` = native macOS symbols). */
   optionAsMeta: OptionAsMetaMode;
+
+  // Magnifying Lens & Optical View Zoom (Accessibility)
+  magnifierZoom: number;
+  magnifierSize: MagnifierSizePreset;
+  magnifierFollowCursor: boolean;
+  mobilePinchMode: MobilePinchMode;
 
   // Font & Typography Configuration
   fontFamily: string;
@@ -203,6 +218,7 @@ export const DEFAULT_UI_PREFERENCES: UiPreferences = {
   showTunnels: true,
   showLocalTerminal: true,
   showThemeButton: true,
+  showMagnifierButton: true,
   showStatusBarToggle: true,
   showKeychain: true,
   showHistory: true,
@@ -221,6 +237,10 @@ export const DEFAULT_UI_PREFERENCES: UiPreferences = {
   copyOnSelect: false,
   rightClickPaste: false,
   optionAsMeta: 'both',
+  magnifierZoom: MAGNIFIER_ZOOM_DEFAULT,
+  magnifierSize: 'medium',
+  magnifierFollowCursor: true,
+  mobilePinchMode: 'font',
   fontFamily: 'JetBrains Mono',
   customFontFamily: '',
   fontWeight: '400',
@@ -494,6 +514,13 @@ export const DEFAULT_SHORTCUTS: Record<string, ShortcutBinding> = {
     keys: 'Ctrl+0',
     description: 'Restore the focused terminal pane font to its default size',
   },
+  toggle_magnifier: {
+    id: 'toggle_magnifier',
+    label: 'Toggle Magnifying Lens',
+    category: 'Terminal Actions',
+    keys: 'Ctrl+Shift+G',
+    description: 'Show or hide the cursor-following terminal magnifying lens (Alt+Scroll adjusts zoom)',
+  },
 };
 
 /**
@@ -521,6 +548,10 @@ export function loadUiPreferences(): UiPreferences {
     const parsed = JSON.parse(raw);
     const merged = { ...DEFAULT_UI_PREFERENCES, ...parsed };
     merged.optionAsMeta = normalizeOptionAsMetaMode(merged.optionAsMeta);
+    merged.magnifierZoom = clampMagnifierZoom(Number(merged.magnifierZoom));
+    merged.magnifierSize = normalizeMagnifierSize(merged.magnifierSize);
+    merged.magnifierFollowCursor = merged.magnifierFollowCursor !== false;
+    merged.mobilePinchMode = normalizeMobilePinchMode(merged.mobilePinchMode);
     // Ghost suggestions and the suggestion dropdown are mutually exclusive (the dropdown
     // would suppress the ghost's → accept). If a stored state somehow has both on, ghost wins.
     if (merged.ghostSuggestions && merged.dropdownSuggestions) {

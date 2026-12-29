@@ -1,6 +1,32 @@
-/** Imperative registry of live terminal panes (used by Snippets / AI / SFTP). */
+/** Imperative registry of live terminal panes (used by Snippets / AI / SFTP / Magnifier). */
 import type { Terminal } from '@xterm/xterm';
+import type { DrexiusTheme } from './themes';
 import type { PaneStatus } from './types';
+
+export interface TerminalMagnifierSource {
+  paneId: string;
+  term: Terminal;
+  /** The `.xterm-screen` element whose bounding rect defines cell geometry. */
+  screenEl: HTMLElement;
+  /** The pane root element whose rect defines pane boundaries. */
+  paneEl?: HTMLElement | null;
+  /** The rendered wallpaper layer element (includes blur overscan if present). */
+  wallpaperEl?: HTMLElement | null;
+  terminalWallpaper?: string;
+  wallpaperOpacity?: number;
+  terminalOpacity?: number;
+  terminalBlur?: number;
+  fontSize: number;
+  fontFamily: string;
+  fontWeight: string;
+  letterSpacing: number;
+  cursorStyle: 'block' | 'underline' | 'bar';
+  theme: DrexiusTheme;
+  /** Human-readable label for clipboard history metadata. */
+  hostLabel?: string;
+  /** Focuses this split pane in the workspace when interacted with through the lens. */
+  focusPane?: () => void;
+}
 
 export interface LivePane {
   paneId: string;
@@ -23,6 +49,8 @@ export interface LivePane {
   openClipboard?: () => void;
   /** Force refit and repaint of the terminal buffer and renderer. */
   refresh?: () => void;
+  /** Snapshot of live terminal geometry & styling for the desktop magnifying lens. */
+  getMagnifierSource?: () => TerminalMagnifierSource | null;
 }
 
 const panes = new Map<string, LivePane>();

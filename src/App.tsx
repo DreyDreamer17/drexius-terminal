@@ -7,6 +7,7 @@ import {
 } from './lib/backNavigation';
 import { MobileNavigation, type MobilePage } from './components/MobileNavigation';
 import { clampTerminalFontSize } from './lib/mobileTerminal';
+import { formatMagnifierZoom } from './lib/terminalMagnifier';
 import { WorkspaceAccessContext } from './components/MobileSheet';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type SetStateAction } from 'react';
 import {
@@ -56,6 +57,7 @@ import { LaunchSplash } from './components/LaunchSplash';
 import { VaultMenu } from './components/VaultMenu';
 import { isAndroidPlatform } from './lib/os';
 import { SnippetsPanel } from './components/SnippetsPanel';
+import { TerminalMagnifier } from './components/TerminalMagnifier';
 import { TerminalPane } from './components/TerminalPane';
 import { AIPanel } from './components/AIPanel';
 import { SftpTab } from './components/SftpTab';
@@ -665,6 +667,7 @@ export default function App() {
   const [showRail, setShowRail] = useState(() => !popoutParams.isPopout && localStorage.getItem('drx.rail') === '1');
   const [showStatusBar, setShowStatusBar] = useState(() => localStorage.getItem('drx.status') === '1');
   const [broadcast, setBroadcast] = useState(false);
+  const [magnifierOn, setMagnifierOn] = useState(false);
   const [showTerminalTools, setShowTerminalTools] = useState(() => localStorage.getItem('drx.terminalTools') === '1');
   const toggleTerminalTools = useCallback(() => {
     setShowTerminalTools((prev) => {
@@ -762,6 +765,31 @@ export default function App() {
       setShowAI(false);
     }
   }, []);
+
+  const handleMagnifierZoomChange = useCallback((nextZoom: number) => {
+    setUiPrefs((prev) => {
+      const next = { ...prev, magnifierZoom: nextZoom };
+      saveUiPreferences(next);
+      return next;
+    });
+  }, []);
+
+  const magnifierShortcutLabel =
+    shortcuts.toggle_magnifier?.keys === undefined ? 'Ctrl+Shift+G' : shortcuts.toggle_magnifier.keys;
+
+  const toggleMagnifier = useCallback(() => {
+    setMagnifierOn((prev) => {
+      const next = !prev;
+      const zoomText = formatMagnifierZoom(uiPrefs.magnifierZoom);
+      const shortcutHint = magnifierShortcutLabel ? ` · ${magnifierShortcutLabel} to toggle` : '';
+      toast(
+        next
+          ? `Magnifying lens ON (${zoomText}) · Alt+Scroll to zoom${shortcutHint}`
+          : 'Magnifying lens OFF',
+      );
+      return next;
+    });
+  }, [magnifierShortcutLabel, uiPrefs.magnifierZoom, toast]);
 
   const handleUpdateShortcuts = useCallback((next: Record<string, ShortcutBinding>) => {
     setShortcuts(next);
@@ -2252,6 +2280,7 @@ export default function App() {
     sendPopoutAction,
     updatePaneFontSize,
     showFontZoomHud,
+    toggleMagnifier,
     toast,
   });
 
@@ -2545,6 +2574,10 @@ export default function App() {
           setLineHeight={setLineHeight}
           showAI={showAI}
           setShowAI={setShowAI}
+          magnifierOn={magnifierOn}
+          toggleMagnifier={toggleMagnifier}
+          magnifierZoom={uiPrefs.magnifierZoom}
+          magnifierShortcutLabel={magnifierShortcutLabel}
           showStatusBar={showStatusBar}
           setShowStatusBar={setShowStatusBar}
           zen={zen}
@@ -2838,6 +2871,7 @@ export default function App() {
                           fontWeight={uiPrefs.fontWeight}
                           letterSpacing={uiPrefs.letterSpacing}
                           onFontSizeChange={(nextSize) => updatePaneFontSize(t.id, p.id, nextSize)}
+                          mobilePinchMode={uiPrefs.mobilePinchMode}
                           lineHeight={lineHeight}
                           cursorStyle={uiPrefs.cursorStyle}
                           cursorBlink={uiPrefs.cursorBlink}
@@ -3265,6 +3299,39 @@ export default function App() {
           setPresetTabNameInput={setPresetTabNameInput}
           onSave={handleSavePreset}
           onClose={() => setShowSavePresetModal(false)}
+        />
+      )}
+      {!mobile && unlocked && !showSplash && (
+        <TerminalMagnifier
+          enabled={magnifierOn}
+          zoom={uiPrefs.magnifierZoom}
+          sizePreset={uiPrefs.magnifierSize}
+          followCursor={uiPrefs.magnifierFollowCursor}
+          activePaneId={activePaneId}
+          theme={theme}
+          wallpaperSignature={`${uiPrefs.terminalWallpaper}|${uiPrefs.wallpaperOpacity}|${uiPrefs.terminalOpacity}|${uiPrefs.terminalBlur}`}
+          copyOnSelect={uiPrefs.copyOnSelect}
+          toast={toast}
+          suppressed={
+            showSettings ||
+            quick ||
+            !!modal ||
+            showDockerModal ||
+            showDeployModal ||
+            showSshConfig ||
+            showTailscale ||
+            showNetbird ||
+            showCloudSync ||
+            !!shareModal ||
+            showSerial ||
+            !!showPairing ||
+            showSync ||
+            showSavePresetModal ||
+            showThemes ||
+            !!splitMenu ||
+            showPopoutMenu
+          }
+          onZoomChange={handleMagnifierZoomChange}
         />
       )}
       {fontZoomHud !== null && (

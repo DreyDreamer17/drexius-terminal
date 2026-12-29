@@ -36,11 +36,13 @@ import {
   Terminal as TerminalIcon,
   Timer,
   X,
+  ZoomIn,
 } from 'lucide-react';
 import drexiusLogo from '../assets/drexius-logo.png';
 import { bridge } from '../lib/bridge';
 import type { LayoutPreset } from '../lib/layoutPresets';
 import { TERMINAL_FONT_MAX, TERMINAL_FONT_MIN } from '../lib/mobileTerminal';
+import { formatMagnifierZoom } from '../lib/terminalMagnifier';
 import { registry, type LivePane } from '../lib/sessions';
 import type { UiPreferences } from '../lib/settings';
 import type { SplitDirection } from '../lib/splitTree';
@@ -151,6 +153,10 @@ export interface WorkspaceHeaderProps {
   setLineHeight: Dispatch<SetStateAction<number>>;
   showAI: boolean;
   setShowAI: Dispatch<SetStateAction<boolean>>;
+  magnifierOn: boolean;
+  toggleMagnifier: () => void;
+  magnifierZoom: number;
+  magnifierShortcutLabel: string;
   showStatusBar: boolean;
   setShowStatusBar: Dispatch<SetStateAction<boolean>>;
   zen: boolean;
@@ -233,6 +239,10 @@ export function WorkspaceHeader({
   setLineHeight,
   showAI,
   setShowAI,
+  magnifierOn,
+  toggleMagnifier,
+  magnifierZoom,
+  magnifierShortcutLabel,
   showStatusBar,
   setShowStatusBar,
   zen,
@@ -1261,6 +1271,37 @@ export function WorkspaceHeader({
               </>
             )}
           </div>
+        )}
+        {uiPrefs.showMagnifierButton && (
+          <button
+            type="button"
+            aria-label={magnifierOn ? 'Turn off magnifying lens' : 'Turn on magnifying lens'}
+            aria-pressed={magnifierOn}
+            title={
+              magnifierOn
+                ? `Magnifying lens: ON (${formatMagnifierZoom(magnifierZoom)}) · Alt+Scroll to adjust${magnifierShortcutLabel ? ` · ${magnifierShortcutLabel}` : ''}`
+                : `Magnifying lens${magnifierShortcutLabel ? ` (${magnifierShortcutLabel})` : ''} — zoomed view following cursor`
+            }
+            onClick={toggleMagnifier}
+            className={cn(
+              'grid h-7 w-7 place-items-center rounded-lg transition border cursor-pointer',
+              magnifierOn
+                ? 'text-white'
+                : 'text-slate-400 hover:bg-white/10 hover:text-white border-transparent'
+            )}
+            style={
+              magnifierOn
+                ? {
+                    backgroundColor: `${theme.accent}22`,
+                    borderColor: `${theme.accent}60`,
+                    color: theme.accent,
+                    boxShadow: `0 0 12px ${theme.accent}30`,
+                  }
+                : undefined
+            }
+          >
+            <ZoomIn className="h-3.5 w-3.5" />
+          </button>
         )}
         {uiPrefs.showAi && (
           <button

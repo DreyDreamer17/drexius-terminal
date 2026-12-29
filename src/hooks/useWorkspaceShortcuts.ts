@@ -75,6 +75,7 @@ export interface UseWorkspaceShortcutsParams {
   sendPopoutAction: (action: 'dock' | 'close') => void;
   updatePaneFontSize: (tabId: string, paneId: string, nextSize: number | undefined) => void;
   showFontZoomHud: (size: number) => void;
+  toggleMagnifier: () => void;
   toast: (msg: string) => void;
 }
 
@@ -138,6 +139,7 @@ export function useWorkspaceShortcuts({
   sendPopoutAction,
   updatePaneFontSize,
   showFontZoomHud,
+  toggleMagnifier,
   toast,
 }: UseWorkspaceShortcutsParams) {
   useEffect(() => {
@@ -541,6 +543,14 @@ export function useWorkspaceShortcuts({
         return;
       }
 
+      // ── Toggle Magnifying Lens (Ctrl+Shift+G) ──
+      if (bindingMatches(e, shortcuts.toggle_magnifier, 'Ctrl+Shift+G')) {
+        e.preventDefault();
+        e.stopPropagation();
+        toggleMagnifier();
+        return;
+      }
+
       // ── On-the-fly terminal font size (Ctrl/Cmd+=, Ctrl/Cmd+-, Ctrl/Cmd+0) ──
       // Not shell control characters, so plain-Ctrl is safe to intercept. Ctrl++ (the shifted
       // '+' on most layouts) is the same action as Ctrl+=, but only while the binding still uses
@@ -631,5 +641,6 @@ export function useWorkspaceShortcuts({
     activeTab,
     updatePaneFontSize,
     showFontZoomHud,
+    toggleMagnifier,
   ]);
 }
