@@ -88,6 +88,8 @@ import {
 import {
   Osc52Deduplicator,
   formatDa1Response,
+  installWrappedLineFeedGuard,
+  normalizePasteLineEndings,
   parseOsc52Clipboard,
 } from '../lib/terminalClipboard';
 import {
@@ -1415,10 +1417,11 @@ export const TerminalPane = memo(function TerminalPane({
       } else {
         const sid = sessionRef.current;
         if (sid && text) {
-          smartWriterRef.current?.notifyUserInput(text, true);
-          if (isSerial) bridge.writeSerial(sid, text);
-          else if (isLocal) bridge.writeLocalPty(sid, text);
-          else bridge.write(sid, text);
+          const normalized = normalizePasteLineEndings(text);
+          smartWriterRef.current?.notifyUserInput(normalized, true);
+          if (isSerial) bridge.writeSerial(sid, normalized);
+          else if (isLocal) bridge.writeLocalPty(sid, normalized);
+          else bridge.write(sid, normalized);
           scheduleResync();
         }
       }
@@ -2256,6 +2259,7 @@ export const TerminalPane = memo(function TerminalPane({
           : (theme.xterm.background || '#0a0d14'),
       },
     });
+    const disposeWrappedLineFeedGuard = installWrappedLineFeedGuard(term);
     const fit = new FitAddon();
     // NexusTerminal uses a zero-width overlay scrollbar (and no scrollbar in alternate buffer mode),
     // so we override proposeDimensions to avoid subtracting FitAddon's hardcoded 14px scrollbar reservation.
@@ -2485,7 +2489,8 @@ export const TerminalPane = memo(function TerminalPane({
         e.stopPropagation();
         if (data) {
           mobileTrackerRef.current = { fullText: '', time: Date.now() };
-          term.input(data, true);
+          smartWriterRef.current?.notifyUserInput(data, true);
+          term.paste(data);
         }
         resetHelperValue();
         handledInputRef.current = true;
@@ -3428,6 +3433,7 @@ export const TerminalPane = memo(function TerminalPane({
       registry.delete(pane.id);
       smartWriterRef.current?.dispose();
       smartWriterRef.current = null;
+      disposeWrappedLineFeedGuard();
       term.dispose();
       setTermInstance(null);
       onChangeRef.current?.();

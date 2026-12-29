@@ -131,3 +131,151 @@ export class Osc52Deduplicator {
     this.lastAt = 0;
   }
 }
+
+/**
+ * Normalizes clipboard line endings (`\r\n` and `\n` → `\r`) to match xterm.js's
+ * `prepareTextForTerminal` when falling back to raw PTY writes before the
+ * terminal instance is mounted.
+ */
+export function normalizePasteLineEndings(text: string): string {
+  return text.replace(/\r?\n/g, '\r');
+}
+
+export interface WrappedLineFeedBufferLineLike {
+  isWrapped: boolean;
+  getTrimmedLength(): number;
+  getWidth?(index: number): number;
+  translateToString(trimRight?: boolean, startColumn?: number, endColumn?: number): string;
+}
+
+export interface WrappedLineFeedBufferLike {
+  y: number;
+  ybase: number;
+  scrollTop: number;
+  scrollBottom: number;
+  lines: {
+    get(index: number): WrappedLineFeedBufferLineLike | undefined;
+  };
+}
+
+export interface WrappedLineFeedTerminalLike {
+  _core?: {
+    _inputHandler?: {
+      lineFeed?: () => boolean;
+      [WRAPPED_LF_GUARD_TAG]?: boolean;
+    };
+    _bufferService?: {
+      cols: number;
+      rows: number;
+      buffer: WrappedLineFeedBufferLike;
+      buffers?: {
+        normal?: WrappedLineFeedBufferLike;
+      };
+    };
+  };
+}
+
+const WRAPPED_LF_GUARD_TAG = Symbol('drexius.wrappedLineFeedGuard');
+
+function lineHasNonWhitespace(line: WrappedLineFeedBufferLineLike): boolean {
+  if (typeof line.getTrimmedLength !== 'function' || typeof line.translateToString !== 'function') {
+    return false;
+  }
+  if (line.getTrimmedLength() <= 0) return false;
+  return line.translateToString(true).trim().length > 0;
+}
+
+/**
+ * Preserves xterm.js `BufferLine.isWrapped` when a shell line editor (GNU Readline
+ * in bash, python REPL, gdb, sqlite3, etc.) moves the cursor downward across an
+ * already-wrapped command line using `cud1` (`\n`).
+ *
+ * Background:
+ *   In `xterm-256color`, terminfo defines `cud1=\n`. Whenever Readline edits an
+ *   earlier row of a wrapped command, jumps to the end (`Ctrl+E`), or submits a
+ *   command while the cursor is not on its final row, it sends `\r\n` to step down
+ *   onto the continuation row(s). xterm.js's `InputHandler.lineFeed()` then
+ *   unconditionally resets `nextLine.isWrapped = false`. Later, copying that
+ *   command inserts a spurious `\n` right at column `cols`, and pasting it back at
+ *   the same width triggers Readline's `xenl` pending-wrap blank line and splits
+ *   the command into broken fragments.
+ *
+ * Invariants (all five must hold before `lineFeed()` runs):
+ *   1. Active buffer is the normal scrollback buffer (never alternate screen).
+ *   2. Cursor is inside `[scrollTop, scrollBottom)` and `y + 1 < rows` (no scroll).
+ *   3. Destination row `y + 1` was already marked `isWrapped === true`.
+ *   4. Destination row `y + 1` contains non-whitespace content (ignores Readline's
+ *      dummy trailing `xenl` wrap space when a command ends at exact column `cols`).
+ *   5. Preceding row `y` is still filled to the right margin (`cols`, or `cols - 1`
+ *      when a wide 2-cell glyph wrapped onto column 0 of `y + 1`).
+ */
+export function installWrappedLineFeedGuard(term: unknown): () => void {
+  const core = (term as WrappedLineFeedTerminalLike | null | undefined)?._core;
+  const inputHandler = core?._inputHandler;
+  const bufferService = core?._bufferService;
+
+  if (
+    !inputHandler ||
+    !bufferService ||
+    typeof inputHandler.lineFeed !== 'function' ||
+    inputHandler[WRAPPED_LF_GUARD_TAG]
+  ) {
+    return () => {};
+  }
+
+  const origLineFeed = inputHandler.lineFeed;
+
+  const guardedLineFeed = function (this: typeof inputHandler): boolean {
+    let restoreLine: WrappedLineFeedBufferLineLike | null = null;
+    try {
+      const buf = bufferService.buffer;
+      const normalBuf = bufferService.buffers?.normal;
+      if (
+        buf &&
+        normalBuf &&
+        buf === normalBuf &&
+        buf.y >= buf.scrollTop &&
+        buf.y < buf.scrollBottom &&
+        buf.y + 1 < bufferService.rows
+      ) {
+        const nextLine = buf.lines?.get?.(buf.ybase + buf.y + 1);
+        if (nextLine && nextLine.isWrapped) {
+          const prevLine = buf.lines?.get?.(buf.ybase + buf.y);
+          if (
+            prevLine &&
+            typeof prevLine.getTrimmedLength === 'function' &&
+            lineHasNonWhitespace(nextLine)
+          ) {
+            const prevLen = prevLine.getTrimmedLength();
+            const prevFull =
+              prevLen >= bufferService.cols ||
+              (prevLen === bufferService.cols - 1 &&
+                typeof nextLine.getWidth === 'function' &&
+                nextLine.getWidth(0) === 2);
+            if (prevFull) {
+              restoreLine = nextLine;
+            }
+          }
+        }
+      }
+    } catch {
+      restoreLine = null;
+    }
+
+    const result = origLineFeed.call(this);
+    if (restoreLine) {
+      restoreLine.isWrapped = true;
+    }
+    return result;
+  };
+
+  inputHandler[WRAPPED_LF_GUARD_TAG] = true;
+  inputHandler.lineFeed = guardedLineFeed;
+
+  return () => {
+    if (inputHandler.lineFeed === guardedLineFeed) {
+      inputHandler.lineFeed = origLineFeed;
+    }
+    delete inputHandler[WRAPPED_LF_GUARD_TAG];
+  };
+}
