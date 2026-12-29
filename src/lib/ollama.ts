@@ -51,6 +51,9 @@ export const RETIRED_MODELS = new Set<string>([
   'gemini-2.0-flash-thinking-exp',
   'gemini-1.5-flash',
   'gemini-1.5-pro',
+  'gpt-5',
+  'gpt-5-mini',
+  'o3-mini',
 ]);
 
 export interface ProviderSpec {
@@ -126,10 +129,10 @@ export const KNOWN_PROVIDERS: ProviderSpec[] = [
     name: 'OpenAI',
     type: 'openai',
     defaultBaseUrl: 'https://api.openai.com/v1',
-    defaultModel: 'gpt-5-mini',
+    defaultModel: 'gpt-6.1-terra',
     supportsKeyPool: true,
     docUrl: 'https://platform.openai.com',
-    popularModels: ['gpt-5', 'gpt-5-mini', 'gpt-4o', 'gpt-4o-mini', 'o3-mini'],
+    popularModels: ['gpt-6.1-terra', 'gpt-4o', 'gpt-4o-mini'],
   },
   {
     id: 'anthropic',
@@ -1246,7 +1249,8 @@ async function streamOpenAi(
     model: config.selectedModel,
     messages,
     stream: true,
-    temperature: 0.2,
+    // OpenAI's GPT-6 models reject any temperature other than 1 at the default reasoning effort.
+    temperature: config.providerId === 'openai' ? undefined : 0.2,
   });
 
   let buf = '';
