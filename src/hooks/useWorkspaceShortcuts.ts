@@ -35,8 +35,10 @@ export interface UseWorkspaceShortcutsParams {
   showSettings: boolean;
   setShowSettings: Dispatch<SetStateAction<boolean>>;
   showSavePresetModal: boolean;
-  setShowSavePresetModal: Dispatch<SetStateAction<boolean>>;
-  setPresetNameInput: Dispatch<SetStateAction<string>>;
+  onOpenSavePresetModal: (defaultName: string) => Promise<void> | void;
+  onCloseSavePresetModal: () => void;
+  hasPendingVarsPrompt: boolean;
+  onCloseVarsPrompt: () => void;
   showPopoutMenu: boolean;
   setShowPopoutMenu: Dispatch<SetStateAction<boolean>>;
   closeTerminalDrawerRef: MutableRefObject<(() => boolean) | null>;
@@ -99,8 +101,10 @@ export function useWorkspaceShortcuts({
   showSettings,
   setShowSettings,
   showSavePresetModal,
-  setShowSavePresetModal,
-  setPresetNameInput,
+  onOpenSavePresetModal,
+  onCloseSavePresetModal,
+  hasPendingVarsPrompt,
+  onCloseVarsPrompt,
   showPopoutMenu,
   setShowPopoutMenu,
   closeTerminalDrawerRef,
@@ -163,6 +167,7 @@ export function useWorkspaceShortcuts({
           splitMenu ||
           showSettings ||
           showSavePresetModal ||
+          hasPendingVarsPrompt ||
           showPopoutMenu
         ) {
           e.preventDefault();
@@ -175,7 +180,8 @@ export function useWorkspaceShortcuts({
           setShowDockerModal(false);
           setSplitMenu(null);
           setShowSettings(false);
-          setShowSavePresetModal(false);
+          onCloseSavePresetModal();
+          onCloseVarsPrompt();
           setShowPopoutMenu(false);
         }
         return;
@@ -192,6 +198,10 @@ export function useWorkspaceShortcuts({
           e.stopPropagation();
           setShowSettings(false);
         }
+        return;
+      }
+
+      if (showSavePresetModal || hasPendingVarsPrompt) {
         return;
       }
 
@@ -473,11 +483,10 @@ export function useWorkspaceShortcuts({
 
       // ── Save Layout Preset (Ctrl+Shift+S) ──
       if (bindingMatches(e, shortcuts.save_layout_preset, 'Ctrl+Shift+S')) {
-        if (activeTab && (activeTab.panes.length > 1 || poppedOutPanes.length > 0)) {
+        if (activeTab && activeTab.kind !== 'sftp' && (activeTab.panes.length > 0 || poppedOutPanes.length > 0)) {
           e.preventDefault();
           e.stopPropagation();
-          setPresetNameInput(activeTab.title || 'My Workspace');
-          setShowSavePresetModal(true);
+          onOpenSavePresetModal(activeTab.title || 'My Workspace');
           return;
         }
       }
@@ -633,6 +642,10 @@ export function useWorkspaceShortcuts({
     poppedOutPanes.length,
     showPopoutMenu,
     showSavePresetModal,
+    onOpenSavePresetModal,
+    onCloseSavePresetModal,
+    hasPendingVarsPrompt,
+    onCloseVarsPrompt,
     toast,
     terminalContext,
     activePaneId,

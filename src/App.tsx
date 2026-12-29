@@ -46,12 +46,25 @@ import type { CloudInstance, CloudProviderId, Host, HostSecret, KeychainItem, La
 import {
   type LayoutPreset,
   type LayoutPresetPane,
+  type PresetRequiredVar,
   loadUserLayoutPresets,
   saveUserLayoutPresets,
+  buildPresetPaneDrafts,
   createUserPreset,
+  updateUserPreset,
+  resolvePresetLaunch,
   getLayoutDescription,
   titleForPaneCount,
 } from './lib/layoutPresets';
+import {
+  extractSnippetPlaceholders,
+  formatSnippetPreview,
+  loadAllSavedSnippetVars,
+  loadSavedSnippetVars,
+  saveSnippetVars,
+  substituteSnippetPlaceholders,
+} from './lib/snippetCommand';
+import { classifyRisk } from './lib/ollama';
 import { LockScreen } from './components/LockScreen';
 import { LaunchSplash } from './components/LaunchSplash';
 import { VaultMenu } from './components/VaultMenu';
@@ -93,10 +106,13 @@ import {
   readAutoLockMinutes,
   readPersistedPopouts,
   readPersistedWorkspace,
+  sanitizePopoutsForPersistence,
+  sanitizeTabsForPersistence,
   saveRecentHostIds,
   tabTree,
   type MobileSettingsPickerKind,
   type SplitMenuState,
+  type SplitPaneStartupOptions,
   type TerminalDrawerKind,
   type WorkspacePanelKind,
 } from './lib/workspaceState';
@@ -104,7 +120,7 @@ import { useWorkspaceShortcuts } from './hooks/useWorkspaceShortcuts';
 import { commandHistoryStore } from './lib/commandHistory';
 import { Welcome } from './components/WelcomeScreen';
 import { QuickConnectPalette } from './components/QuickConnectPalette';
-import { SaveLayoutPresetModal } from './components/WorkspaceLayoutMenu';
+import { PresetVarsModal, SaveLayoutPresetModal } from './components/WorkspaceLayoutMenu';
 import { WorkspaceHeader, WorkspaceSidebarRail, WorkspaceSidePanel } from './components/WorkspaceHeaderAndRail';
 import { MobileSessionsSheet, MobileSettingsPickers, MobileSettingsSection } from './components/MobileWorkspaceSheets';
 import { WorkspaceModals } from './components/WorkspaceModals';
@@ -156,6 +172,22 @@ export default function App() {
       activePaneId: paneObj.id,
     };
   }, [popoutParams]);
+
+  // Scrub one-shot startupCommand from the popout transfer key right after hydration
+  // so reloading a popped-out window never re-runs startup commands or keeps them in localStorage.
+  useEffect(() => {
+    if (!isPopoutWindow || !popoutParams.paneId) return;
+    try {
+      const key = 'drx.popout.pane.' + popoutParams.paneId;
+      const raw = localStorage.getItem(key);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as Pane;
+      if (parsed && parsed.startupCommand !== undefined) {
+        const { startupCommand: _omit, ...rest } = parsed;
+        localStorage.setItem(key, JSON.stringify(rest));
+      }
+    } catch {}
+  }, [isPopoutWindow, popoutParams.paneId]);
   const [mobilePage, setMobilePageRaw] = useState<MobilePage>(() => persistedWorkspace?.mobilePage ?? 'terminals');
   const mobilePageRef = useRef<MobilePage>(mobilePage);
   mobilePageRef.current = mobilePage;
@@ -307,6 +339,14 @@ export default function App() {
   const [showAutoLockMenu, setShowAutoLockMenu] = useState(false);
   const [hosts, setHosts] = useState<Host[]>([]);
   const [snippets, setSnippets] = useState<Snippet[]>([]);
+  const recordSnippetUse = useCallback(async (id: string) => {
+    try {
+      const { useCount, lastUsedAt } = await bridge.recordSnippetUse(id);
+      setSnippets((prev) =>
+        prev.map((s) => (s.id === id ? { ...s, useCount, lastUsedAt } : s))
+      );
+    } catch {}
+  }, []);
   const [keychain, setKeychain] = useState<KeychainItem[]>([]);
   const [tunnels, setTunnels] = useState<TunnelConfig[]>([]);
   const [tabs, setTabs] = useState<Tab[]>(() =>
@@ -325,8 +365,16 @@ export default function App() {
   const [splitMenu, setSplitMenu] = useState<SplitMenuState | null>(null);
   const [userPresets, setUserPresets] = useState<LayoutPreset[]>(() => loadUserLayoutPresets());
   const [showSavePresetModal, setShowSavePresetModal] = useState(false);
+  const [editingPreset, setEditingPreset] = useState<LayoutPreset | null>(null);
   const [presetNameInput, setPresetNameInput] = useState('');
   const [presetTabNameInput, setPresetTabNameInput] = useState('');
+  const [presetPaneDrafts, setPresetPaneDrafts] = useState<LayoutPresetPane[]>([]);
+  const [presetPopoutDrafts, setPresetPopoutDrafts] = useState<LayoutPresetPane[]>([]);
+  const [pendingVarsPrompt, setPendingVarsPrompt] = useState<{
+    title: string;
+    requiredVars: PresetRequiredVar[];
+    onResolved: (values: Record<string, Record<string, string>>) => void;
+  } | null>(null);
   const [maximizedPaneId, setMaximizedPaneId] = useState<string | null>(null);
   const [draggedPaneId, setDraggedPaneId] = useState<string | null>(null);
   const [dropTargetPaneId, setDropTargetPaneId] = useState<string | null>(null);
@@ -364,12 +412,13 @@ export default function App() {
 
   // Persist workspace tabs, activeTabId, and mobilePage so WebView reloads or
   // Android Activity recreations restore the exact open terminal tabs.
+  // One-shot startupCommand is stripped so cold restarts never re-execute commands.
   useEffect(() => {
     if (!unlocked || isPopoutWindow) return;
     try {
       localStorage.setItem(
         WORKSPACE_STORAGE_KEY,
-        JSON.stringify({ tabs, activeTabId, mobilePage })
+        JSON.stringify({ tabs: sanitizeTabsForPersistence(tabs), activeTabId, mobilePage })
       );
     } catch {}
   }, [unlocked, isPopoutWindow, tabs, activeTabId, mobilePage]);
@@ -377,7 +426,7 @@ export default function App() {
   useEffect(() => {
     if (!unlocked || isPopoutWindow) return;
     try {
-      localStorage.setItem(POPOUT_STORAGE_KEY, JSON.stringify(poppedOutPanes));
+      localStorage.setItem(POPOUT_STORAGE_KEY, JSON.stringify(sanitizePopoutsForPersistence(poppedOutPanes)));
     } catch {}
   }, [unlocked, isPopoutWindow, poppedOutPanes]);
 
@@ -1044,30 +1093,41 @@ export default function App() {
     setMobilePage('terminals');
   }, []);
 
-  const openTerminalWithCommand = useCallback((targetHost: Host, command: string, title?: string) => {
-    const isLocal = targetHost.id === LOCAL_HOST.id;
-    const pane: Pane = {
-      id: uid(),
-      hostId: targetHost.id,
-      isLocal,
-      startupCommand: command,
-    };
-    const tab: Tab = {
-      id: uid(),
-      title: title || `${targetHost.label}`,
-      color: targetHost.color || (isLocal ? '#22d3ee' : '#38bdf8'),
-      panes: [pane],
-      layout: 'single',
-      activePaneId: pane.id,
-    };
-    setTabs((t) => [...t, tab]);
-    setActiveTabId(tab.id);
-    setQuick(false);
-    setPanel(null);
-    setShowAI(false);
-    setNewConnNonce((n) => n + 1);
-    setMobilePage('terminals');
-  }, []);
+  const openTerminalWithCommand = useCallback(
+    (
+      targetHost: Host,
+      command: string,
+      title?: string,
+      meta?: { snippetId?: string; snippetName?: string; initialCwd?: string },
+    ) => {
+      const isLocal = targetHost.id === LOCAL_HOST.id;
+      const pane: Pane = {
+        id: uid(),
+        hostId: targetHost.id,
+        isLocal,
+        startupCommand: command,
+        ...(meta?.snippetId ? { snippetId: meta.snippetId } : {}),
+        ...(meta?.snippetName ? { snippetName: meta.snippetName } : {}),
+        ...(meta?.initialCwd ? { initialCwd: meta.initialCwd } : {}),
+      };
+      const tab: Tab = {
+        id: uid(),
+        title: title || `${targetHost.label}`,
+        color: targetHost.color || (isLocal ? '#22d3ee' : '#38bdf8'),
+        panes: [pane],
+        layout: 'single',
+        activePaneId: pane.id,
+      };
+      setTabs((t) => [...t, tab]);
+      setActiveTabId(tab.id);
+      setQuick(false);
+      setPanel(null);
+      setShowAI(false);
+      setNewConnNonce((n) => n + 1);
+      setMobilePage('terminals');
+    },
+    []
+  );
 
   const handleConnectSerial = useCallback((opts: { portName: string; baudRate: number; dataBits: number; parity: string; stopBits: number; flowControl: string }) => {
     const shortName = opts.portName.split('/').pop()?.split('\\').pop() || opts.portName;
@@ -1157,10 +1217,15 @@ export default function App() {
   /**
    * Split a pane. With no `hostToUse` the new pane is a copy of the one being split: same host
    * (a fresh session), same local shell, and it starts in the same directory. `targetPaneId`
-   * defaults to the focused pane.
+   * defaults to the focused pane. Optional `startup` runs a vault snippet or command on open.
    */
   const splitPaneInDirection = useCallback(
-    async (direction: SplitDirection, hostToUse?: Host, targetPaneId?: string): Promise<void> => {
+    async (
+      direction: SplitDirection,
+      hostToUse?: Host,
+      targetPaneId?: string,
+      startup?: SplitPaneStartupOptions,
+    ): Promise<void> => {
       const source: Pane | undefined =
         activeTab && activeTab.kind !== 'sftp'
           ? activeTab.panes.find((p) => p.id === (targetPaneId ?? activeTab.activePaneId)) ??
@@ -1168,10 +1233,64 @@ export default function App() {
           : activePane;
       // A serial port can only be opened once, so "copying" one gives a local shell instead.
       const h = hostToUse || (source && source.kind !== 'serial' ? hostMap.get(source.hostId) : undefined) || LOCAL_HOST;
+
+      // Resolve startup snippet placeholders before creating any pane or tab.
+      let resolvedStartupCommand = startup?.command?.trim() || undefined;
+      const snippet = startup?.snippet;
+      if (snippet && resolvedStartupCommand === undefined) {
+        const placeholders = extractSnippetPlaceholders(snippet.command);
+        if (placeholders.length > 0) {
+          const saved = loadSavedSnippetVars(snippet.id);
+          const missing = placeholders.filter((k) => !saved[k]);
+          if (missing.length > 0) {
+            setPendingVarsPrompt({
+              title: snippet.name,
+              requiredVars: missing.map((key) => ({
+                scopeId: snippet.id,
+                scopeLabel: snippet.name,
+                key,
+                isSnippet: true,
+              })),
+              onResolved: (vals) => {
+                const entered = vals[snippet.id] ?? {};
+                const merged = { ...saved, ...entered };
+                saveSnippetVars(snippet.id, merged);
+                const filled = substituteSnippetPlaceholders(snippet.command, merged);
+                void splitPaneInDirection(direction, hostToUse, targetPaneId, { snippet, command: filled });
+              },
+            });
+            return;
+          }
+          resolvedStartupCommand = substituteSnippetPlaceholders(snippet.command, saved).trim() || undefined;
+        } else {
+          resolvedStartupCommand = snippet.command.trim() || undefined;
+        }
+      }
+
+      if (resolvedStartupCommand && classifyRisk(resolvedStartupCommand).level === 'danger') {
+        const ok = await confirmDialog({
+          title: `Run dangerous command in new pane?`,
+          message: `The snippet “${snippet?.name || 'Custom command'}” is classified as dangerous:\n\n${formatSnippetPreview(resolvedStartupCommand)}`,
+          confirmLabel: 'Split & Run',
+          danger: true,
+        });
+        if (!ok) return;
+      }
+
       if (h.id && h.id !== LOCAL_HOST.id) {
         markHostRecent(h.id);
       }
-      if (!activeTab || activeTab.kind === 'sftp') return openHost(h);
+      if (!activeTab || activeTab.kind === 'sftp') {
+        if (resolvedStartupCommand) {
+          openTerminalWithCommand(h, resolvedStartupCommand, snippet?.name || h.label, {
+            snippetId: snippet?.id,
+            snippetName: snippet?.name,
+          });
+          if (snippet?.id) void recordSnippetUse(snippet.id);
+          return;
+        }
+        return openHost(h);
+      }
       if (activeTab.panes.length >= MAX_PANES_PER_TAB) {
         toast(`Maximum ${MAX_PANES_PER_TAB} panes per tab`);
         return;
@@ -1197,6 +1316,8 @@ export default function App() {
         isLocal: h.id === LOCAL_HOST.id,
         ...(clone?.customShell ? { customShell: clone.customShell } : {}),
         ...(cwd && (cwd.startsWith('/') || cwd.startsWith('~/')) && !atRemoteHome ? { initialCwd: cwd } : {}),
+        ...(resolvedStartupCommand ? { startupCommand: resolvedStartupCommand } : {}),
+        ...(snippet ? { snippetId: snippet.id, snippetName: snippet.name } : {}),
       };
       const anchorId = source && activeTab.panes.some((p) => p.id === source.id) ? source.id : activeTab.activePaneId;
 
@@ -1222,9 +1343,21 @@ export default function App() {
           };
         })
       );
-      toast(`Split ${direction} with ${h.label}`);
+      if (snippet?.id) void recordSnippetUse(snippet.id);
+      toast(
+        snippet
+          ? `Split ${direction} with ${h.label} · ${snippet.name}`
+          : `Split ${direction} with ${h.label}`
+      );
     },
-    [activeTab, activePane, hostMap, openHost, toast, maximizedPaneId, markHostRecent]
+    [activeTab, activePane, hostMap, openHost, openTerminalWithCommand, recordSnippetUse, toast, maximizedPaneId, markHostRecent]
+  );
+
+  const openSnippetInSplit = useCallback(
+    (snippet: Snippet, resolvedCommand: string) => {
+      void splitPaneInDirection('right', undefined, undefined, { snippet, command: resolvedCommand });
+    },
+    [splitPaneInDirection]
   );
 
   const splitWith = useCallback(
@@ -1329,9 +1462,53 @@ export default function App() {
   );
 
   const applyLayoutPreset = useCallback(
-    (preset: LayoutPreset) => {
+    async (preset: LayoutPreset, providedVars?: Record<string, Record<string, string>>) => {
+      const resolved = resolvePresetLaunch(
+        preset,
+        snippets,
+        loadAllSavedSnippetVars(),
+        providedVars ?? {},
+      );
+
+      if (resolved.requiredVars.length > 0) {
+        setPendingVarsPrompt({
+          title: preset.name,
+          requiredVars: resolved.requiredVars,
+          onResolved: (entered) => {
+            for (const req of resolved.requiredVars) {
+              if (req.isSnippet && entered[req.scopeId]) {
+                saveSnippetVars(req.scopeId, entered[req.scopeId]);
+              }
+            }
+            const merged: Record<string, Record<string, string>> = { ...(providedVars ?? {}) };
+            for (const [scopeId, map] of Object.entries(entered)) {
+              merged[scopeId] = { ...(merged[scopeId] ?? {}), ...map };
+            }
+            void applyLayoutPreset(preset, merged);
+          },
+        });
+        return;
+      }
+
+      const dangerousCommands = [...resolved.panes, ...resolved.popoutPanes]
+        .filter((r) => r.startupCommand && classifyRisk(r.startupCommand).level === 'danger')
+        .map((r) => `• ${r.snippetName ? `${r.snippetName}: ` : ''}${formatSnippetPreview(r.startupCommand!)}`);
+
+      if (dangerousCommands.length > 0) {
+        const ok = await confirmDialog({
+          title: `Run dangerous commands in “${preset.name}”?`,
+          message: `This layout preset auto-runs ${dangerousCommands.length === 1 ? 'a command' : `${dangerousCommands.length} commands`} classified as dangerous:\n\n${dangerousCommands.join('\n')}`,
+          confirmLabel: 'Launch Preset',
+          danger: true,
+        });
+        if (!ok) return;
+      }
+
       const currentHost = activePane ? hostMap.get(activePane.hostId) : LOCAL_HOST;
-      const resolvePresetPane = (pp: LayoutPresetPane): Pane => {
+      const resolvePresetPane = (
+        pp: LayoutPresetPane,
+        startup: (typeof resolved.panes)[number] | undefined,
+      ): Pane => {
         let hostId = pp.hostId;
         let isLocal = pp.isLocal;
         if (hostId === '__current__') {
@@ -1346,10 +1523,14 @@ export default function App() {
           id: uid(),
           hostId,
           isLocal: isLocal ?? (hostId === LOCAL_HOST.id),
+          ...(startup?.startupCommand ? { startupCommand: startup.startupCommand } : {}),
+          ...(startup?.snippetId && !startup.missingSnippet ? { snippetId: startup.snippetId } : {}),
+          ...(startup?.snippetName && !startup.missingSnippet ? { snippetName: startup.snippetName } : {}),
+          ...(startup?.initialCwd ? { initialCwd: startup.initialCwd } : {}),
         };
       };
 
-      const newPanes: Pane[] = preset.panes.map(resolvePresetPane);
+      const newPanes: Pane[] = preset.panes.map((pp, i) => resolvePresetPane(pp, resolved.panes[i]));
       if (newPanes.length === 0 && (!preset.popoutPanes || preset.popoutPanes.length === 0)) return;
 
       const tabId = uid();
@@ -1371,8 +1552,8 @@ export default function App() {
       }
 
       if (preset.popoutPanes && preset.popoutPanes.length > 0) {
-        const createdPopouts: PopoutPaneEntry[] = preset.popoutPanes.map((pp) => {
-          const pane = resolvePresetPane(pp);
+        const createdPopouts: PopoutPaneEntry[] = preset.popoutPanes.map((pp, i) => {
+          const pane = resolvePresetPane(pp, resolved.popoutPanes[i]);
           const h = hostMap.get(pane.hostId);
           const baseTitle = h?.label || pp.hostLabel || pp.label || (pane.isLocal ? 'Local Terminal' : 'Remote Session');
           const title = preset.tabName?.trim() ? `${preset.tabName.trim()} — ${baseTitle}` : baseTitle;
@@ -1389,19 +1570,107 @@ export default function App() {
         });
       }
 
+      resolved.usedSnippetIds.forEach((id) => {
+        void recordSnippetUse(id);
+      });
+
       setNewConnNonce((n) => n + 1);
       const popCount = preset.popoutPanes?.length ?? 0;
-      toast(
+      const paneSummary =
         popCount > 0
-          ? `Loaded preset: ${preset.name} (${newPanes.length} panes + ${popCount} popped out)`
-          : `Loaded preset: ${preset.name} (${newPanes.length} panes)`
-      );
+          ? `${newPanes.length} ${newPanes.length === 1 ? 'pane' : 'panes'} + ${popCount} popped out`
+          : `${newPanes.length} ${newPanes.length === 1 ? 'pane' : 'panes'}`;
+      if (resolved.missingSnippets.length > 0) {
+        toast(
+          `Loaded preset: ${preset.name} (${paneSummary}) — ${resolved.missingSnippets.length} deleted snippet${resolved.missingSnippets.length === 1 ? '' : 's'} skipped`
+        );
+      } else {
+        toast(`Loaded preset: ${preset.name} (${paneSummary})`);
+      }
     },
-    [activePane, hostMap, theme, toast, openPopoutOsWindow]
+    [activePane, hostMap, snippets, theme, toast, openPopoutOsWindow, recordSnippetUse]
   );
 
+  const openSavePresetModal = useCallback(
+    async (defaultName: string) => {
+      if (!activeTab || activeTab.kind === 'sftp') return;
+      const tree = tabTree(activeTab);
+      if (!tree) return;
+
+      const liveCwds = new Map<string, string>();
+      await Promise.all(
+        [...activeTab.panes, ...poppedOutPanes.map((e) => e.pane)].map(async (p) => {
+          const live = registry.get(p.id);
+          const osCwd = p.isLocal && live?.sessionId ? await bridge.localPtyCwd(live.sessionId).catch(() => null) : null;
+          const cwd = osCwd || live?.cwd || p.initialCwd;
+          if (cwd && cwd !== '~') {
+            liveCwds.set(p.id, cwd);
+          }
+        }),
+      );
+
+      const snippetMap = new Map(snippets.map((s) => [s.id, s]));
+      const drafts = buildPresetPaneDrafts(tree, activeTab.panes, hostMap, {
+        liveCwds,
+        snippetMap,
+        poppedOutEntries: poppedOutPanes,
+      });
+
+      setEditingPreset(null);
+      setPresetNameInput(defaultName);
+      setPresetTabNameInput(activeTab.titleCustom ? activeTab.title : '');
+      setPresetPaneDrafts(drafts.panes);
+      setPresetPopoutDrafts(drafts.popoutPanes);
+      setShowSavePresetModal(true);
+    },
+    [activeTab, hostMap, poppedOutPanes, snippets]
+  );
+
+  const openEditPresetModal = useCallback((preset: LayoutPreset) => {
+    setEditingPreset(preset);
+    setPresetNameInput(preset.name);
+    setPresetTabNameInput(preset.tabName ?? '');
+    setPresetPaneDrafts(preset.panes.map((pp) => ({ ...pp })));
+    setPresetPopoutDrafts((preset.popoutPanes ?? []).map((pp) => ({ ...pp })));
+    setShowSavePresetModal(true);
+  }, []);
+
+  const closeSavePresetModal = useCallback(() => {
+    setShowSavePresetModal(false);
+    setEditingPreset(null);
+  }, []);
+
+  const closeVarsPrompt = useCallback(() => {
+    setPendingVarsPrompt(null);
+  }, []);
+
   const handleSavePreset = async () => {
-    if (!activeTab || (activeTab.panes.length < 2 && poppedOutPanes.length === 0)) return;
+    const snippetMap = new Map(snippets.map((s) => [s.id, s]));
+
+    if (editingPreset) {
+      const updatedPreset = updateUserPreset(
+        editingPreset,
+        {
+          name: presetNameInput.trim() || editingPreset.name,
+          tabName: presetTabNameInput,
+          panes: presetPaneDrafts,
+          popoutPanes: presetPopoutDrafts,
+        },
+        hostMap,
+        snippetMap,
+      );
+      const updated = userPresets.map((p) => (p.id === editingPreset.id ? updatedPreset : p));
+      setUserPresets(updated);
+      saveUserLayoutPresets(updated);
+      setShowSavePresetModal(false);
+      setEditingPreset(null);
+      setPresetNameInput('');
+      setPresetTabNameInput('');
+      toast(`Updated layout preset: ${updatedPreset.name}`);
+      return;
+    }
+
+    if (!activeTab || activeTab.kind === 'sftp' || (activeTab.panes.length === 0 && poppedOutPanes.length === 0)) return;
     const tree = tabTree(activeTab);
     if (!tree) return;
     const name = presetNameInput.trim() || `Workspace ${userPresets.length + 1}`;
@@ -1418,11 +1687,29 @@ export default function App() {
     if (entriesWithBounds.length > 0) {
       setPoppedOutPanes(entriesWithBounds);
     }
-    const newPreset = createUserPreset(name, tree, activeTab.panes, hostMap, entriesWithBounds, presetTabNameInput);
+    const popoutOverride = presetPopoutDrafts.map((draft, i) => ({
+      ...draft,
+      poppedOut: true,
+      ...(entriesWithBounds[i]?.bounds ? { popoutBounds: entriesWithBounds[i].bounds } : {}),
+    }));
+    const newPreset = createUserPreset(
+      name,
+      tree,
+      activeTab.panes,
+      hostMap,
+      entriesWithBounds,
+      presetTabNameInput,
+      {
+        snippetMap,
+        panesOverride: presetPaneDrafts,
+        popoutPanesOverride: popoutOverride,
+      },
+    );
     const updated = [newPreset, ...userPresets];
     setUserPresets(updated);
     saveUserLayoutPresets(updated);
     setShowSavePresetModal(false);
+    setEditingPreset(null);
     setPresetNameInput('');
     setPresetTabNameInput('');
     toast(`Saved layout preset: ${name}`);
@@ -2240,8 +2527,10 @@ export default function App() {
     showSettings,
     setShowSettings,
     showSavePresetModal,
-    setShowSavePresetModal,
-    setPresetNameInput,
+    onOpenSavePresetModal: openSavePresetModal,
+    onCloseSavePresetModal: closeSavePresetModal,
+    hasPendingVarsPrompt: !!pendingVarsPrompt,
+    onCloseVarsPrompt: closeVarsPrompt,
     showPopoutMenu,
     setShowPopoutMenu,
     closeTerminalDrawerRef,
@@ -2301,14 +2590,6 @@ export default function App() {
   };
   const saveSnippet = async (s: Snippet) => { await bridge.saveSnippet(s); refresh(); toast('Snippet saved'); };
   const deleteSnippet = async (id: string) => { await bridge.deleteSnippet(id); refresh(); };
-  const recordSnippetUse = useCallback(async (id: string) => {
-    try {
-      const { useCount, lastUsedAt } = await bridge.recordSnippetUse(id);
-      setSnippets((prev) =>
-        prev.map((s) => (s.id === id ? { ...s, useCount, lastUsedAt } : s))
-      );
-    } catch {}
-  }, []);
 
   const lock = async () => {
     tabs.forEach((t) => {
@@ -2550,13 +2831,13 @@ export default function App() {
           closePopoutPane={closePopoutPane}
           hosts={hosts}
           hostMap={hostMap}
+          snippets={snippets}
           userPresets={userPresets}
           splitPaneInDirection={splitPaneInDirection}
           changeActiveTabLayout={changeActiveTabLayout}
           equalizeActiveTab={equalizeActiveTab}
-          setPresetNameInput={setPresetNameInput}
-          setPresetTabNameInput={setPresetTabNameInput}
-          setShowSavePresetModal={setShowSavePresetModal}
+          onOpenSavePresetModal={openSavePresetModal}
+          onEditPreset={openEditPresetModal}
           applyLayoutPreset={applyLayoutPreset}
           onRenameTab={renameTab}
           handleDeletePreset={handleDeletePreset}
@@ -2703,6 +2984,7 @@ export default function App() {
           saveSnippet={saveSnippet}
           deleteSnippet={deleteSnippet}
           recordSnippetUse={recordSnippetUse}
+          onOpenSnippetInSplit={!mobile ? openSnippetInSplit : undefined}
           refresh={refresh}
           unlocked={unlocked}
           showSettings={showSettings}
@@ -3070,6 +3352,7 @@ export default function App() {
               onSave={saveSnippet}
               onDelete={deleteSnippet}
               onRecordUse={recordSnippetUse}
+              onOpenInSplit={openSnippetInSplit}
               onOpenDeploy={() => {
                 setPanel(null);
                 setShowDeployModal(true);
@@ -3287,18 +3570,44 @@ export default function App() {
         lock={lock}
         toast={toast}
       />
-      {showSavePresetModal && activeTab && (
+      {showSavePresetModal && (editingPreset || activeTab) && (
         <SaveLayoutPresetModal
+          key={editingPreset ? `edit:${editingPreset.id}` : 'create'}
+          mode={editingPreset ? 'edit' : 'create'}
           theme={theme}
-          activeTab={activeTab}
+          layoutDescription={getLayoutDescription(
+            editingPreset
+              ? editingPreset.layout
+              : activeTab && activeTab.panes.length <= 1
+                ? 'single'
+                : (activeTab?.layout ?? 'custom')
+          )}
+          hosts={hosts}
           hostMap={hostMap}
-          poppedOutPanes={poppedOutPanes}
+          snippets={snippets}
+          paneDrafts={presetPaneDrafts}
+          setPaneDrafts={setPresetPaneDrafts}
+          popoutDrafts={presetPopoutDrafts}
+          setPopoutDrafts={setPresetPopoutDrafts}
           presetNameInput={presetNameInput}
           setPresetNameInput={setPresetNameInput}
           presetTabNameInput={presetTabNameInput}
           setPresetTabNameInput={setPresetTabNameInput}
           onSave={handleSavePreset}
-          onClose={() => setShowSavePresetModal(false)}
+          onClose={closeSavePresetModal}
+        />
+      )}
+      {pendingVarsPrompt && (
+        <PresetVarsModal
+          title={pendingVarsPrompt.title}
+          requiredVars={pendingVarsPrompt.requiredVars}
+          theme={theme}
+          onCancel={closeVarsPrompt}
+          onSubmit={(vals) => {
+            const cb = pendingVarsPrompt.onResolved;
+            setPendingVarsPrompt(null);
+            cb(vals);
+          }}
         />
       )}
       {!mobile && unlocked && !showSplash && (
@@ -3327,6 +3636,7 @@ export default function App() {
             !!showPairing ||
             showSync ||
             showSavePresetModal ||
+            !!pendingVarsPrompt ||
             showThemes ||
             !!splitMenu ||
             showPopoutMenu

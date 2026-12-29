@@ -17,7 +17,7 @@ import {
   type TerminalModifiers,
 } from '../lib/mobileTerminal';
 import { TerminalAccessory } from './TerminalAccessory';
-import { encodeTerminalCommand, prepareSnippetCommand } from '../lib/snippetCommand';
+import { encodeStartupCommand, encodeTerminalCommand, prepareSnippetCommand } from '../lib/snippetCommand';
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
@@ -66,6 +66,7 @@ import {
   ZoomIn,
   ZoomOut,
   RotateCcw,
+  Code2,
 } from 'lucide-react';
 import { bridge, isBridgeError, isTauri } from '../lib/bridge';
 import { parseOsFromBanner } from '../lib/os';
@@ -136,26 +137,6 @@ import { safeUid } from '../utils/uuid';
  *  failure is surfaced as an error dialog. Chosen for phone reality: after an
  *  unlock the radio can need a few attempts before DNS/TCP works again. */
 const MAX_RESUME_ATTEMPTS = 6;
-
-/**
- * What to type into a fresh *SSH* session: a `cd` into the directory a split pane was copied from
- * (POSIX paths only, as reported by OSC 7), then the startup command. A leading space keeps the
- * `cd` out of shell history in shells that honour it. Null when there is nothing to send. Local
- * shells never need the `cd`: they are spawned in that directory instead.
- */
-function startupInput(initialCwd: string | undefined, startupCommand: string | null | undefined): string | null {
-  let cd = '';
-  if (initialCwd && !/[\u0000-\u001f\u007f]/.test(initialCwd)) {
-    if (initialCwd.startsWith('/')) {
-      cd = ` cd -- '${initialCwd.replace(/'/g, `'\\''`)}'`;
-    } else if (initialCwd.startsWith('~/') && initialCwd.length > 2) {
-      cd = ` cd -- ~/'${initialCwd.slice(2).replace(/'/g, `'\\''`)}'`;
-    }
-  }
-  const startup = (startupCommand ?? '').trim();
-  const lines = [cd, startup].filter(Boolean);
-  return lines.length ? lines.join('\n') + '\n' : null;
-}
 
 /**
  * Extracts a working directory path from a terminal window title (OSC 0 / OSC 2).
@@ -644,6 +625,10 @@ export const TerminalPane = memo(function TerminalPane({
   const onCwdChangeRef = useRef(onCwdChange);
   onCwdChangeRef.current = onCwdChange;
   const localCwdTimerRef = useRef<number | null>(null);
+  const paneStartupCommandRef = useRef(pane.startupCommand);
+  paneStartupCommandRef.current = pane.startupCommand;
+  const paneStartupRanRef = useRef(false);
+  const startupTimerRef = useRef<number | null>(null);
   const [fingerprint, setFingerprint] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [countdown, setCountdown] = useState<number | null>(null);
@@ -1507,6 +1492,44 @@ export const TerminalPane = memo(function TerminalPane({
       if (!term) return;
       const attempt = ++genRef.current;
       const dead = () => genRef.current !== attempt;
+      if (startupTimerRef.current !== null) {
+        window.clearTimeout(startupTimerRef.current);
+        startupTimerRef.current = null;
+      }
+      let sawShellOutput = false;
+      let onShellOutputForStartup: (() => void) | null = null;
+      const scheduleStartupDispatch = (
+        sid: string,
+        writeFn: (sessionId: string, data: string) => void,
+        fallbackDelayMs: number,
+      ) => {
+        const paneCmd = !paneStartupRanRef.current ? paneStartupCommandRef.current?.trim() : '';
+        const hostCmd = hostRef.current.startupCommand?.trim() || '';
+        const rawCmd = paneCmd || hostCmd;
+        if (!rawCmd) return;
+        const isPaneStartup = Boolean(paneCmd);
+        const fire = () => {
+          startupTimerRef.current = null;
+          onShellOutputForStartup = null;
+          if (dead() || sessionRef.current !== sid) return;
+          const payload = encodeStartupCommand(rawCmd, Boolean(term.modes.bracketedPasteMode));
+          if (!payload) return;
+          if (isPaneStartup) paneStartupRanRef.current = true;
+          writeFn(sid, payload);
+        };
+        if (sawShellOutput) {
+          startupTimerRef.current = window.setTimeout(fire, 140);
+        } else {
+          startupTimerRef.current = window.setTimeout(fire, fallbackDelayMs);
+          onShellOutputForStartup = () => {
+            onShellOutputForStartup = null;
+            if (startupTimerRef.current !== null) {
+              window.clearTimeout(startupTimerRef.current);
+            }
+            startupTimerRef.current = window.setTimeout(fire, 140);
+          };
+        }
+      };
       setStatus('connecting');
       setError(null);
       setCountdown(null);
@@ -1599,6 +1622,8 @@ export const TerminalPane = memo(function TerminalPane({
               smartWriterRef.current ? smartWriterRef.current.write(ev.data) : term.write(ev.data);
               handlePostConnectOutput();
               if (!suppressLocalBanner) {
+                sawShellOutput = true;
+                onShellOutputForStartup?.();
                 const found = portDetectorRef.current.feed(ev.data);
                 if (found.length > 0) handleDetectedPorts(found);
               }
@@ -1643,6 +1668,7 @@ export const TerminalPane = memo(function TerminalPane({
           suppressLocalBanner = false;
           if (attached) {
             if (dead()) return;
+            paneStartupRanRef.current = true;
             sessionRef.current = existingLocalSid;
             try { localStorage.setItem('drx.pane.sid.' + pane.id, existingLocalSid); } catch {}
             lastSentSize.current = { cols: 0, rows: 0 };
@@ -1683,14 +1709,7 @@ export const TerminalPane = memo(function TerminalPane({
               bridge.resizeLocalPty(sid, term.cols, term.rows, cw, ch);
             }
           });
-          const startup = startupInput(undefined, pane.startupCommand || host.startupCommand);
-          if (startup) {
-            setTimeout(() => {
-              if (sessionRef.current === sid) {
-                bridge.writeLocalPty(sid, startup);
-              }
-            }, 350);
-          }
+          scheduleStartupDispatch(sid, (id, data) => bridge.writeLocalPty(id, data), 600);
         } catch (e) {
           if (dead()) return;
           const msg = isBridgeError(e) ? e.message : String(e);
@@ -1714,6 +1733,8 @@ export const TerminalPane = memo(function TerminalPane({
               smartWriterRef.current ? smartWriterRef.current.write(ev.data) : term.write(ev.data);
               handlePostConnectOutput();
               if (!suppressConnectBanner) {
+                sawShellOutput = true;
+                onShellOutputForStartup?.();
                 const found = portDetectorRef.current.feed(ev.data);
                 if (found.length > 0) handleDetectedPorts(found);
               }
@@ -1780,6 +1801,7 @@ export const TerminalPane = memo(function TerminalPane({
           suppressConnectBanner = false;
           if (attached) {
             if (dead()) return;
+            paneStartupRanRef.current = true;
             sessionRef.current = existingSshSid;
             try { localStorage.setItem('drx.pane.sid.' + pane.id, existingSshSid); } catch {}
             lastSentSize.current = { cols: 0, rows: 0 };
@@ -1825,14 +1847,7 @@ export const TerminalPane = memo(function TerminalPane({
             bridge.resize(sid, term.cols, term.rows);
           }
         });
-        const startup = startupInput(undefined, pane.startupCommand || host.startupCommand);
-        if (startup) {
-          setTimeout(() => {
-            if (sessionRef.current === sid) {
-              bridge.write(sid, startup);
-            }
-          }, 450);
-        }
+        scheduleStartupDispatch(sid, (id, data) => bridge.write(id, data), 750);
       } catch (e) {
         if (dead()) return;
         if (isBridgeError(e) && e.kind === 'unknownHostKey') {
@@ -3422,6 +3437,10 @@ export const TerminalPane = memo(function TerminalPane({
         window.clearTimeout(localCwdTimerRef.current);
         localCwdTimerRef.current = null;
       }
+      if (startupTimerRef.current !== null) {
+        window.clearTimeout(startupTimerRef.current);
+        startupTimerRef.current = null;
+      }
       // Only close serial ports on component unmount; SSH and local PTY sessions
       // stay alive in the Rust backend across WebView/layout remounts and are
       // explicitly closed when the user closes the pane/tab or locks the vault.
@@ -3940,6 +3959,15 @@ export const TerminalPane = memo(function TerminalPane({
           ) : (
             <span className="font-medium text-slate-200" style={{ color: host.color ?? undefined }}>
               {host.label}
+            </span>
+          )}
+          {pane.snippetName && (
+            <span
+              title={`Started from snippet: ${pane.snippetName}`}
+              className="flex items-center gap-1 rounded bg-violet-500/15 border border-violet-400/30 px-1.5 py-0.2 text-[10px] font-medium text-violet-300 shrink-0 max-w-[140px]"
+            >
+              <Code2 className="h-2.5 w-2.5 shrink-0" />
+              <span className="truncate">{pane.snippetName}</span>
             </span>
           )}
           {broadcast && (

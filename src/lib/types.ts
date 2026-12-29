@@ -299,8 +299,14 @@ export interface Pane {
   serialOptions?: SerialOpenOptions;
   /** Live backend session ID for reattaching across WebView/component remounts. */
   sessionId?: string | null;
-  /** Startup command executed right after connection initializes. */
+  /** Startup command executed right after connection initializes (one-shot runtime only;
+   *  stripped before persisting workspace state so app restarts do not re-execute it). */
   startupCommand?: string;
+  /** Vault snippet ID associated with this pane (for header badge & saving layout presets).
+   *  The command text stays in the encrypted vault and is resolved live when launching. */
+  snippetId?: string;
+  /** Display name of the snippet attached to this pane (for header badges & preset previews). */
+  snippetName?: string;
   /** Directory to `cd` into once connected. Set when a pane is created by splitting another
    *  so the new shell starts where the focused one was. POSIX paths only. */
   initialCwd?: string;
@@ -354,6 +360,14 @@ export interface LayoutPresetPane {
   color?: string | null;
   poppedOut?: boolean;
   popoutBounds?: PopoutWindowBounds;
+  /** Live reference to a vault snippet to run when this pane opens (command body stays in vault). */
+  snippetId?: string;
+  /** Cached snippet label for preset previews and missing-snippet warnings. */
+  snippetName?: string;
+  /** Optional ad-hoc command to run on open when no vault snippet is referenced. */
+  startupCommand?: string;
+  /** Optional working directory to spawn this pane in. */
+  initialCwd?: string;
 }
 
 export interface LayoutPreset {

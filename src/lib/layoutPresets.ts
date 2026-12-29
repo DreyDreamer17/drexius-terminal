@@ -1,5 +1,18 @@
-import type { Layout, Host, Pane, Tab, LayoutPreset, LayoutPresetPane, PopoutPaneEntry } from './types.ts';
+import type {
+  Layout,
+  Host,
+  Pane,
+  Tab,
+  LayoutPreset,
+  LayoutPresetPane,
+  PopoutPaneEntry,
+  Snippet,
+} from './types.ts';
 import { leafIds, toPresetTree, type LayoutNode } from './splitTree.ts';
+import {
+  extractSnippetPlaceholders,
+  substituteSnippetPlaceholders,
+} from './snippetCommand.ts';
 
 export type { LayoutPreset, LayoutPresetPane };
 
@@ -118,6 +131,115 @@ export function titleForPaneCount(
   return singlePaneTitle;
 }
 
+export function sanitizePresetCwd(raw: string | null | undefined): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) return undefined;
+  return trimmed;
+}
+
+/**
+ * Normalizes a preset pane before saving to localStorage.
+ *
+ * Security invariant: when a pane references a vault snippet via `snippetId`,
+ * `startupCommand` is intentionally stripped so encrypted vault snippet bodies
+ * are never duplicated into plaintext localStorage.
+ */
+export function sanitizePresetPane(
+  pp: LayoutPresetPane,
+  hostMap: Map<string, Host>,
+  snippetMap?: Map<string, Snippet>,
+): LayoutPresetPane {
+  const isLocal = pp.isLocal ?? pp.hostId === '__local__';
+  const h = hostMap.get(pp.hostId);
+  const lbl = h?.label || pp.hostLabel || pp.label || (isLocal ? 'Local Terminal' : 'Remote Session');
+  const snippetId = pp.snippetId?.trim() || undefined;
+  const resolvedSnippet = snippetId ? snippetMap?.get(snippetId) : undefined;
+  const snippetName = snippetId
+    ? (resolvedSnippet?.name || pp.snippetName?.trim() || undefined)
+    : undefined;
+  // Never store vault snippet command text alongside a snippetId in plaintext localStorage.
+  const startupCommand = snippetId ? undefined : (pp.startupCommand?.trim() || undefined);
+  const initialCwd = sanitizePresetCwd(pp.initialCwd);
+
+  return {
+    hostId: pp.hostId,
+    isLocal,
+    label: lbl,
+    hostLabel: lbl,
+    ...(h?.color ?? pp.color ? { color: h?.color ?? pp.color ?? undefined } : {}),
+    ...(pp.poppedOut ? { poppedOut: true } : {}),
+    ...(pp.popoutBounds ? { popoutBounds: pp.popoutBounds } : {}),
+    ...(snippetId ? { snippetId } : {}),
+    ...(snippetName ? { snippetName } : {}),
+    ...(startupCommand ? { startupCommand } : {}),
+    ...(initialCwd ? { initialCwd } : {}),
+  };
+}
+
+export interface PresetDraftOptions {
+  liveCwds?: Map<string, string>;
+  snippetMap?: Map<string, Snippet>;
+  poppedOutEntries?: PopoutPaneEntry[];
+}
+
+/** Builds editable LayoutPresetPane drafts in visual split-tree order from a live tab. */
+export function buildPresetPaneDrafts(
+  tree: LayoutNode,
+  panes: Pane[],
+  hostMap: Map<string, Host>,
+  options?: PresetDraftOptions,
+): { panes: LayoutPresetPane[]; popoutPanes: LayoutPresetPane[] } {
+  const order = leafIds(tree);
+  const byId = new Map(panes.map((p) => [p.id, p]));
+  const ordered = order.map((id) => byId.get(id)).filter((p): p is Pane => !!p);
+  const liveCwds = options?.liveCwds;
+  const snippetMap = options?.snippetMap;
+
+  const toDraft = (p: Pane, extra?: { poppedOut?: boolean; popoutBounds?: LayoutPresetPane['popoutBounds'] }): LayoutPresetPane => {
+    const h = hostMap.get(p.hostId);
+    const lbl = h?.label || (p.isLocal ? 'Local Terminal' : 'Remote Session');
+    const cwd = sanitizePresetCwd(liveCwds?.get(p.id) ?? p.initialCwd);
+    return sanitizePresetPane(
+      {
+        hostId: p.hostId,
+        isLocal: p.isLocal,
+        label: lbl,
+        hostLabel: lbl,
+        color: h?.color ?? undefined,
+        ...(extra?.poppedOut ? { poppedOut: true } : {}),
+        ...(extra?.popoutBounds ? { popoutBounds: extra.popoutBounds } : {}),
+        ...(p.snippetId ? { snippetId: p.snippetId } : {}),
+        ...(p.snippetName ? { snippetName: p.snippetName } : {}),
+        ...(!p.snippetId && p.startupCommand?.trim() ? { startupCommand: p.startupCommand.trim() } : {}),
+        ...(cwd ? { initialCwd: cwd } : {}),
+      },
+      hostMap,
+      snippetMap,
+    );
+  };
+
+  return {
+    panes: ordered.map((p) => toDraft(p)),
+    popoutPanes: (options?.poppedOutEntries ?? []).map((entry) =>
+      toDraft(entry.pane, { poppedOut: true, popoutBounds: entry.bounds }),
+    ),
+  };
+}
+
+export interface CreateUserPresetOptions {
+  liveCwds?: Map<string, string>;
+  snippetMap?: Map<string, Snippet>;
+  panesOverride?: LayoutPresetPane[];
+  popoutPanesOverride?: LayoutPresetPane[];
+}
+
+function buildPresetDescription(paneCount: number, layout: Layout, popoutCount: number): string {
+  const paneWord = paneCount === 1 ? 'pane' : 'panes';
+  const popoutSuffix = popoutCount > 0 ? ` + ${popoutCount} popped out` : '';
+  return `${paneCount} ${paneWord} (${getLayoutDescription(layout)}${popoutSuffix})`;
+}
+
 /** Snapshot a tab's free-form arrangement (plus any popped-out panes). Panes are stored in visual order. */
 export function createUserPreset(
   name: string,
@@ -126,51 +248,249 @@ export function createUserPreset(
   hostMap: Map<string, Host>,
   poppedOutEntries?: PopoutPaneEntry[],
   tabName?: string,
+  options?: CreateUserPresetOptions,
 ): LayoutPreset {
   const order = leafIds(tree);
-  const byId = new Map(panes.map((p) => [p.id, p]));
-  const ordered = order.map((id) => byId.get(id)).filter((p): p is Pane => !!p);
-  const presetPanes: LayoutPresetPane[] = ordered.map((p) => {
-    const h = hostMap.get(p.hostId);
-    const lbl = h?.label || (p.isLocal ? 'Local Terminal' : 'Remote Session');
-    return {
-      hostId: p.hostId,
-      isLocal: p.isLocal,
-      label: lbl,
-      hostLabel: lbl,
-      color: h?.color ?? undefined,
-    };
+  const drafts = buildPresetPaneDrafts(tree, panes, hostMap, {
+    liveCwds: options?.liveCwds,
+    snippetMap: options?.snippetMap,
+    poppedOutEntries,
   });
 
-  const popoutPanes: LayoutPresetPane[] = (poppedOutEntries ?? []).map((entry) => {
-    const p = entry.pane;
-    const h = hostMap.get(p.hostId);
-    const lbl = h?.label || (p.isLocal ? 'Local Terminal' : 'Remote Session');
-    return {
-      hostId: p.hostId,
-      isLocal: p.isLocal,
-      label: lbl,
-      hostLabel: lbl,
-      color: h?.color ?? undefined,
-      poppedOut: true,
-      popoutBounds: entry.bounds,
-    };
-  });
+  const presetPanes: LayoutPresetPane[] = options?.panesOverride
+    ? options.panesOverride.map((pp) => sanitizePresetPane(pp, hostMap, options.snippetMap))
+    : drafts.panes;
 
-  const popoutSuffix = popoutPanes.length > 0 ? ` + ${popoutPanes.length} popped out` : '';
+  const popoutPanes: LayoutPresetPane[] = options?.popoutPanesOverride
+    ? options.popoutPanesOverride.map((pp) => sanitizePresetPane({ ...pp, poppedOut: true }, hostMap, options.snippetMap))
+    : drafts.popoutPanes;
+
+  const layout: Layout = presetPanes.length <= 1 ? 'single' : 'custom';
 
   return {
     id: 'preset_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7),
     name: name.trim() || 'Custom Layout',
     ...(tabName?.trim() ? { tabName: tabName.trim() } : {}),
-    description: `${ordered.length} panes (${getLayoutDescription('custom')}${popoutSuffix})`,
+    description: buildPresetDescription(presetPanes.length, layout, popoutPanes.length),
     createdAt: Date.now(),
-    layout: 'custom',
+    layout,
     tree: toPresetTree(tree, order),
     panes: presetPanes,
     ...(popoutPanes.length > 0 ? { popoutPanes } : {}),
     isBuiltin: false,
   };
+}
+
+/** Updates an existing user layout preset's metadata and per-pane host/snippet/cwd bindings. */
+export function updateUserPreset(
+  existing: LayoutPreset,
+  updates: {
+    name: string;
+    tabName?: string;
+    panes: LayoutPresetPane[];
+    popoutPanes?: LayoutPresetPane[];
+  },
+  hostMap: Map<string, Host>,
+  snippetMap?: Map<string, Snippet>,
+): LayoutPreset {
+  const panes = updates.panes.map((pp) => sanitizePresetPane(pp, hostMap, snippetMap));
+  const popoutPanes = (updates.popoutPanes ?? []).map((pp) =>
+    sanitizePresetPane({ ...pp, poppedOut: true }, hostMap, snippetMap),
+  );
+  const tabName = updates.tabName?.trim() || undefined;
+  const next: LayoutPreset = {
+    ...existing,
+    name: updates.name.trim() || existing.name || 'Custom Layout',
+    description: buildPresetDescription(panes.length, existing.layout, popoutPanes.length),
+    panes,
+    isBuiltin: false,
+  };
+  if (tabName) {
+    next.tabName = tabName;
+  } else {
+    delete next.tabName;
+  }
+  if (popoutPanes.length > 0) {
+    next.popoutPanes = popoutPanes;
+  } else {
+    delete next.popoutPanes;
+  }
+  return next;
+}
+
+export interface ResolvedPresetPaneStartup {
+  startupCommand?: string;
+  snippetId?: string;
+  snippetName?: string;
+  initialCwd?: string;
+  missingSnippet?: boolean;
+}
+
+export interface PresetRequiredVar {
+  /** Vault snippet id, or `custom:<idx>` for ad-hoc commands with `{{var}}`. */
+  scopeId: string;
+  /** Human-readable snippet or pane label shown in the prompt. */
+  scopeLabel: string;
+  key: string;
+  /** Whether this variable belongs to a vault snippet (so values can be saved to saved_vars). */
+  isSnippet: boolean;
+}
+
+export interface ResolvedPresetLaunch {
+  panes: ResolvedPresetPaneStartup[];
+  popoutPanes: ResolvedPresetPaneStartup[];
+  missingSnippets: Array<{ paneLabel: string; snippetId: string; snippetName: string }>;
+  requiredVars: PresetRequiredVar[];
+  usedSnippetIds: string[];
+}
+
+/**
+ * Resolves a LayoutPreset's per-pane startup snippets / ad-hoc commands and `initialCwd`
+ * against the unlocked vault snippets and any saved/provided `{{var}}` placeholder values.
+ */
+export function resolvePresetLaunch(
+  preset: LayoutPreset,
+  snippets: Snippet[],
+  savedVarsBySnippet: Record<string, Record<string, string>> = {},
+  providedVars: Record<string, Record<string, string>> = {},
+): ResolvedPresetLaunch {
+  const snippetMap = new Map(snippets.map((s) => [s.id, s]));
+  const missingSnippets: ResolvedPresetLaunch['missingSnippets'] = [];
+  const requiredVars: PresetRequiredVar[] = [];
+  const seenVarKeys = new Set<string>();
+  const usedSnippetSet = new Set<string>();
+
+  const resolveList = (list: LayoutPresetPane[], isPopout: boolean): ResolvedPresetPaneStartup[] =>
+    list.map((pp, idx) => {
+      const paneLabel = pp.hostLabel || pp.label || (pp.isLocal ? 'Local Terminal' : `Pane ${idx + 1}`);
+      const initialCwd = sanitizePresetCwd(pp.initialCwd);
+
+      if (pp.snippetId) {
+        const snippet = snippetMap.get(pp.snippetId);
+        if (!snippet) {
+          const fallbackName = pp.snippetName || 'Deleted snippet';
+          missingSnippets.push({
+            paneLabel,
+            snippetId: pp.snippetId,
+            snippetName: fallbackName,
+          });
+          return {
+            snippetId: pp.snippetId,
+            snippetName: fallbackName,
+            ...(initialCwd ? { initialCwd } : {}),
+            missingSnippet: true,
+          };
+        }
+
+        usedSnippetSet.add(snippet.id);
+        const placeholders = extractSnippetPlaceholders(snippet.command);
+        const providedForSnippet = providedVars[snippet.id];
+        const mergedVars: Record<string, string> = {
+          ...(savedVarsBySnippet[snippet.id] ?? {}),
+          ...(providedForSnippet ?? {}),
+        };
+        for (const key of placeholders) {
+          const explicitlyProvided = Boolean(
+            providedForSnippet && Object.prototype.hasOwnProperty.call(providedForSnippet, key),
+          );
+          const val = mergedVars[key];
+          if (!explicitlyProvided && (val === undefined || val === '')) {
+            const dedupeKey = `${snippet.id}::${key}`;
+            if (!seenVarKeys.has(dedupeKey)) {
+              seenVarKeys.add(dedupeKey);
+              requiredVars.push({
+                scopeId: snippet.id,
+                scopeLabel: snippet.name,
+                key,
+                isSnippet: true,
+              });
+            }
+          }
+        }
+        const resolvedCmd = placeholders.length
+          ? substituteSnippetPlaceholders(snippet.command, mergedVars).trim()
+          : snippet.command.trim();
+
+        return {
+          ...(resolvedCmd ? { startupCommand: resolvedCmd } : {}),
+          snippetId: snippet.id,
+          snippetName: snippet.name,
+          ...(initialCwd ? { initialCwd } : {}),
+        };
+      }
+
+      const rawCustom = pp.startupCommand?.trim();
+      if (rawCustom) {
+        const scopeId = `custom:${isPopout ? 'pop' : 'pane'}:${idx}`;
+        const placeholders = extractSnippetPlaceholders(rawCustom);
+        const providedForCustom = providedVars[scopeId];
+        const customVars = providedForCustom ?? {};
+        for (const key of placeholders) {
+          const explicitlyProvided = Boolean(
+            providedForCustom && Object.prototype.hasOwnProperty.call(providedForCustom, key),
+          );
+          const val = customVars[key];
+          if (!explicitlyProvided && (val === undefined || val === '')) {
+            const dedupeKey = `${scopeId}::${key}`;
+            if (!seenVarKeys.has(dedupeKey)) {
+              seenVarKeys.add(dedupeKey);
+              requiredVars.push({
+                scopeId,
+                scopeLabel: `${paneLabel} (Pane ${idx + 1})`,
+                key,
+                isSnippet: false,
+              });
+            }
+          }
+        }
+        const resolvedCmd = placeholders.length
+          ? substituteSnippetPlaceholders(rawCustom, customVars).trim()
+          : rawCustom;
+        return {
+          ...(resolvedCmd ? { startupCommand: resolvedCmd } : {}),
+          ...(initialCwd ? { initialCwd } : {}),
+        };
+      }
+
+      return {
+        ...(initialCwd ? { initialCwd } : {}),
+      };
+    });
+
+  return {
+    panes: resolveList(preset.panes, false),
+    popoutPanes: resolveList(preset.popoutPanes ?? [], true),
+    missingSnippets,
+    requiredVars,
+    usedSnippetIds: [...usedSnippetSet],
+  };
+}
+
+/**
+ * Strips one-shot `startupCommand` from panes before persisting workspace state
+ * so restarting the app does not unexpectedly re-run commands on cold boot,
+ * while preserving `snippetId`/`snippetName` metadata for header badges and
+ * saving layout presets.
+ */
+export function sanitizePaneForPersistence(pane: Pane): Pane {
+  if (pane.startupCommand === undefined) return pane;
+  const { startupCommand: _omit, ...rest } = pane;
+  return rest;
+}
+
+export function sanitizeTabsForPersistence(tabs: Tab[]): Tab[] {
+  return tabs.map((tab) =>
+    Array.isArray(tab.panes)
+      ? { ...tab, panes: tab.panes.map(sanitizePaneForPersistence) }
+      : tab,
+  );
+}
+
+export function sanitizePopoutsForPersistence(popouts: PopoutPaneEntry[]): PopoutPaneEntry[] {
+  return popouts.map((entry) => ({
+    ...entry,
+    pane: sanitizePaneForPersistence(entry.pane),
+  }));
 }
 
 export function getLayoutDescription(layout: Layout): string {

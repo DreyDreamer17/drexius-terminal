@@ -8,6 +8,7 @@ import {
   Pencil,
   Trash2,
   Code2,
+  Columns2,
   Check,
   X,
   Rocket,
@@ -22,9 +23,13 @@ import { SNIPPET_STARTER_TEMPLATES } from '../lib/deployPresets';
 import {
   countSnippetLines,
   encodeTerminalCommand,
+  extractSnippetPlaceholders,
   formatSnippetPreview,
+  loadSavedSnippetVars,
   normalizeSnippetText,
   prepareSnippetCommand,
+  saveSnippetVars,
+  substituteSnippetPlaceholders,
 } from '../lib/snippetCommand';
 import {
   groupAndRankSnippets,
@@ -42,6 +47,8 @@ interface Props {
   onSave: (s: Snippet) => void;
   onDelete: (id: string) => void;
   onRecordUse?: (id: string) => void;
+  /** Opens a new split pane (or new local tab if none is open) and runs this snippet on open. */
+  onOpenInSplit?: (snippet: Snippet, resolvedCommand: string) => void;
   onOpenDeploy?: () => void;
   /** Shows a close (✕) button in the non-drawer header. Drawer mode closes via drawer.onClose. */
   onClose?: () => void;
@@ -50,39 +57,13 @@ interface Props {
   drawer?: { accent: string; onClose: () => void };
 }
 
-const placeholders = (cmd: string) => [
-  ...new Set([...cmd.matchAll(/\{\{\s*(\w+)\s*\}\}/g)].map((m) => m[1])),
-];
-
-const SNIPPET_VARS_STORAGE_KEY = 'drx.snippet.saved_vars.v1';
-
-function loadSavedSnippetVars(snippetId: string): Record<string, string> {
-  try {
-    const raw = localStorage.getItem(SNIPPET_VARS_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as Record<string, Record<string, string>>;
-    return parsed[snippetId] ?? {};
-  } catch {
-    return {};
-  }
-}
-
-function saveSnippetVars(snippetId: string, vars: Record<string, string>) {
-  if (!snippetId) return;
-  try {
-    const raw = localStorage.getItem(SNIPPET_VARS_STORAGE_KEY);
-    const parsed = raw ? (JSON.parse(raw) as Record<string, Record<string, string>>) : {};
-    parsed[snippetId] = vars;
-    localStorage.setItem(SNIPPET_VARS_STORAGE_KEY, JSON.stringify(parsed));
-  } catch {}
-}
-
 export function SnippetsPanel({
   snippets,
   activePaneId,
   onSave,
   onDelete,
   onRecordUse,
+  onOpenInSplit,
   onOpenDeploy,
   onClose,
   toast,
@@ -97,6 +78,7 @@ export function SnippetsPanel({
     vars: Record<string, string>;
     broadcast: boolean;
     insertOnly?: boolean;
+    openInSplit?: boolean;
   } | null>(null);
 
   useBackHandler(running !== null, () => setRunning(null), BackPriority.PANEL_SUBVIEW);
@@ -169,8 +151,8 @@ export function SnippetsPanel({
     toast('Inserted into terminal');
   };
 
-  const start = (s: Snippet, broadcast: boolean, insertOnly = false) => {
-    const ph = placeholders(s.command);
+  const start = (s: Snippet, broadcast: boolean, insertOnly = false, openInSplit = false) => {
+    const ph = extractSnippetPlaceholders(s.command);
     if (ph.length) {
       const remembered = loadSavedSnippetVars(s.id);
       setRunning({
@@ -178,7 +160,10 @@ export function SnippetsPanel({
         broadcast,
         vars: Object.fromEntries(ph.map((p) => [p, remembered[p] ?? ''])),
         insertOnly,
+        openInSplit,
       });
+    } else if (openInSplit && onOpenInSplit) {
+      onOpenInSplit(s, s.command);
     } else if (insertOnly) {
       insertIntoTerminal(s.command, s.id);
     } else {
@@ -447,11 +432,10 @@ export function SnippetsPanel({
           onSubmit={(e) => {
             e.preventDefault();
             saveSnippetVars(running.s.id, running.vars);
-            const filled = running.s.command.replace(
-              /\{\{\s*(\w+)\s*\}\}/g,
-              (_, k) => running.vars[k] ?? ''
-            );
-            if (running.insertOnly) {
+            const filled = substituteSnippetPlaceholders(running.s.command, running.vars);
+            if (running.openInSplit && onOpenInSplit) {
+              onOpenInSplit(running.s, filled);
+            } else if (running.insertOnly) {
               insertIntoTerminal(filled, running.s.id);
             } else {
               exec(filled, running.broadcast, running.s.id);
@@ -489,8 +473,14 @@ export function SnippetsPanel({
               type="submit"
               className="flex items-center gap-1 rounded-md bg-cyan-400 px-2.5 py-1 text-[11px] font-semibold text-black"
             >
-              {running.insertOnly ? <ClipboardPaste className="h-3 w-3" /> : <Check className="h-3 w-3" />}
-              {running.insertOnly ? 'Insert' : 'Run'}
+              {running.openInSplit ? (
+                <Columns2 className="h-3 w-3" />
+              ) : running.insertOnly ? (
+                <ClipboardPaste className="h-3 w-3" />
+              ) : (
+                <Check className="h-3 w-3" />
+              )}
+              {running.openInSplit ? 'Open Split' : running.insertOnly ? 'Insert' : 'Run'}
             </button>
           </div>
         </form>
@@ -555,6 +545,15 @@ export function SnippetsPanel({
                       >
                         <ClipboardPaste className="h-3.5 w-3.5" />
                       </button>
+                      {onOpenInSplit && (
+                        <button
+                          title="Run in new split pane"
+                          onClick={() => start(s, false, false, true)}
+                          className="rounded p-1 text-violet-300 hover:bg-violet-400/10"
+                        >
+                          <Columns2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
                       <button
                         title="Broadcast to all sessions"
                         onClick={() => start(s, true)}

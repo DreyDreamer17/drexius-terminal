@@ -64,6 +64,7 @@ import {
   AUTO_LOCK_STORAGE_KEY,
   MAX_PANES_PER_TAB,
   type SplitMenuState,
+  type SplitPaneStartupOptions,
   type WorkspacePanelKind,
 } from '../lib/workspaceState';
 import { cn } from '../utils/cn';
@@ -130,14 +131,19 @@ export interface WorkspaceHeaderProps {
   closePopoutPane: (paneId: string) => void;
   hosts: Host[];
   hostMap: Map<string, Host>;
+  snippets: Snippet[];
   userPresets: LayoutPreset[];
-  splitPaneInDirection: (direction: SplitDirection, targetHost?: Host, fromPaneId?: string) => void;
+  splitPaneInDirection: (
+    direction: SplitDirection,
+    targetHost?: Host,
+    fromPaneId?: string,
+    startup?: SplitPaneStartupOptions,
+  ) => void;
   changeActiveTabLayout: (layout: Layout) => void;
   equalizeActiveTab: () => void;
-  setPresetNameInput: Dispatch<SetStateAction<string>>;
-  setPresetTabNameInput: Dispatch<SetStateAction<string>>;
-  setShowSavePresetModal: Dispatch<SetStateAction<boolean>>;
-  applyLayoutPreset: (preset: LayoutPreset) => void;
+  onOpenSavePresetModal: (defaultName: string) => Promise<void> | void;
+  onEditPreset: (preset: LayoutPreset) => void;
+  applyLayoutPreset: (preset: LayoutPreset) => Promise<void> | void;
   handleDeletePreset: (id: string, name: string) => void;
   broadcast: boolean;
   setBroadcast: Dispatch<SetStateAction<boolean>>;
@@ -216,13 +222,13 @@ export function WorkspaceHeader({
   closePopoutPane,
   hosts,
   hostMap,
+  snippets,
   userPresets,
   splitPaneInDirection,
   changeActiveTabLayout,
   equalizeActiveTab,
-  setPresetNameInput,
-  setPresetTabNameInput,
-  setShowSavePresetModal,
+  onOpenSavePresetModal,
+  onEditPreset,
   applyLayoutPreset,
   handleDeletePreset,
   broadcast,
@@ -1153,16 +1159,14 @@ export function WorkspaceHeader({
             activePane={activePane}
             hosts={hosts}
             hostMap={hostMap}
+            snippets={snippets}
             userPresets={userPresets}
             poppedOutPanes={poppedOutPanes}
             onSplitPaneInDirection={splitPaneInDirection}
             onChangeActiveTabLayout={changeActiveTabLayout}
             onEqualizeActiveTab={equalizeActiveTab}
-            onOpenSavePresetModal={(defaultName) => {
-              setPresetNameInput(defaultName);
-              setPresetTabNameInput('');
-              setShowSavePresetModal(true);
-            }}
+            onOpenSavePresetModal={onOpenSavePresetModal}
+            onEditPreset={onEditPreset}
             onApplyLayoutPreset={applyLayoutPreset}
             onDeletePreset={handleDeletePreset}
           />
@@ -1776,6 +1780,7 @@ export interface WorkspaceSidePanelProps {
   saveSnippet: (s: Snippet) => Promise<void>;
   deleteSnippet: (id: string) => Promise<void>;
   recordSnippetUse: (id: string) => Promise<void>;
+  onOpenSnippetInSplit?: (snippet: Snippet, resolvedCommand: string) => void;
   refresh: () => Promise<void>;
   unlocked: boolean;
   showSettings: boolean;
@@ -1829,6 +1834,7 @@ export function WorkspaceSidePanel({
   saveSnippet,
   deleteSnippet,
   recordSnippetUse,
+  onOpenSnippetInSplit,
   refresh,
   unlocked,
   showSettings,
@@ -1972,6 +1978,7 @@ export function WorkspaceSidePanel({
                   onSave={saveSnippet}
                   onDelete={deleteSnippet}
                   onRecordUse={recordSnippetUse}
+                  onOpenInSplit={onOpenSnippetInSplit}
                   onOpenDeploy={() => {
                     setPanel(null);
                     setShowDeployModal(true);

@@ -1,6 +1,17 @@
 import type { MobilePage } from '../components/MobileNavigation';
 import { ensureTree, type LayoutNode } from './splitTree';
-import type { Host, PopoutPaneEntry, Tab } from './types';
+import { sanitizeTabsForPersistence, sanitizePopoutsForPersistence } from './layoutPresets';
+import type { Host, PopoutPaneEntry, Snippet, Tab } from './types';
+
+export { sanitizeTabsForPersistence, sanitizePopoutsForPersistence };
+
+/** Optional startup snippet/command attached when creating a new split pane. */
+export interface SplitPaneStartupOptions {
+  /** Vault snippet to execute in the new pane (stored by snippetId for header badge & presets). */
+  snippet?: Snippet;
+  /** Resolved command to execute (overrides snippet.command when placeholders were already filled). */
+  command?: string;
+}
 
 /**
  * Upper bound on panes in one tab. The split tree has no structural limit; this protects the
@@ -109,7 +120,9 @@ export function readPersistedWorkspace(): { tabs: Tab[]; activeTabId: string | n
         };
       }
       if (!Array.isArray(tab.panes)) return tab;
-      const panes = tab.panes.map((pane) => {
+      const panes = tab.panes.map((rawPane) => {
+        // Strip any legacy persisted one-shot startupCommand so cold restarts don't re-run commands.
+        const { startupCommand: _omit, ...pane } = rawPane;
         try {
           const latestSid = localStorage.getItem('drx.pane.sid.' + pane.id);
           if (latestSid) return { ...pane, sessionId: latestSid };
@@ -141,13 +154,14 @@ export function readPersistedPopouts(): PopoutPaneEntry[] {
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
     return (parsed as PopoutPaneEntry[]).map((entry) => {
+      const { startupCommand: _omit, ...cleanPane } = entry.pane;
       try {
-        const latestSid = localStorage.getItem('drx.pane.sid.' + entry.pane.id);
+        const latestSid = localStorage.getItem('drx.pane.sid.' + cleanPane.id);
         if (latestSid) {
-          return { ...entry, pane: { ...entry.pane, sessionId: latestSid, resume: true } };
+          return { ...entry, pane: { ...cleanPane, sessionId: latestSid, resume: true } };
         }
       } catch {}
-      return entry;
+      return { ...entry, pane: cleanPane };
     });
   } catch {
     return [];

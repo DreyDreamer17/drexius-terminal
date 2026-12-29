@@ -213,3 +213,63 @@ export function formatSnippetPreview(raw: string): string {
     .filter(Boolean)
     .join(' ↵ ');
 }
+
+/**
+ * Prepares and encodes a startup command (from a snippet or host config) for
+ * immediate execution in a freshly connected PTY/SSH session. Returns null
+ * when empty.
+ */
+export function encodeStartupCommand(raw: string, bracketedPaste: boolean): string | null {
+  const prepared = prepareSnippetCommand(raw).trim();
+  if (!prepared) return null;
+  return encodeTerminalCommand(prepared, { execute: true, bracketedPaste });
+}
+
+const SNIPPET_PLACEHOLDER_RE = /\{\{\s*(\w+)\s*\}\}/g;
+
+/** Extracts unique `{{var}}` placeholder names from a snippet command in order of appearance. */
+export function extractSnippetPlaceholders(cmd: string): string[] {
+  return [...new Set([...cmd.matchAll(SNIPPET_PLACEHOLDER_RE)].map((m) => m[1]))];
+}
+
+/** Substitutes `{{var}}` placeholders in a snippet command using the provided map. */
+export function substituteSnippetPlaceholders(cmd: string, vars: Record<string, string>): string {
+  let out = cmd;
+  for (const [k, v] of Object.entries(vars)) {
+    const escaped = k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    out = out.replace(new RegExp(`\\{\\{\\s*${escaped}\\s*\\}\\}`, 'g'), v);
+  }
+  return out;
+}
+
+export const SNIPPET_VARS_STORAGE_KEY = 'drx.snippet.saved_vars.v1';
+
+/** Reads all saved snippet variable maps from localStorage (safe in non-browser test envs). */
+export function loadAllSavedSnippetVars(): Record<string, Record<string, string>> {
+  try {
+    if (typeof localStorage === 'undefined') return {};
+    const raw = localStorage.getItem(SNIPPET_VARS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, Record<string, string>>) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function loadSavedSnippetVars(snippetId: string): Record<string, string> {
+  if (!snippetId) return {};
+  const all = loadAllSavedSnippetVars();
+  const entry = all[snippetId];
+  return entry && typeof entry === 'object' ? entry : {};
+}
+
+export function saveSnippetVars(snippetId: string, vars: Record<string, string>): void {
+  if (!snippetId) return;
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const all = loadAllSavedSnippetVars();
+    all[snippetId] = { ...(all[snippetId] ?? {}), ...vars };
+    localStorage.setItem(SNIPPET_VARS_STORAGE_KEY, JSON.stringify(all));
+  } catch {}
+}
