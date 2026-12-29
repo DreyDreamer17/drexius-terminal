@@ -53,6 +53,7 @@ export const RETIRED_MODELS = new Set<string>([
   'gemini-1.5-pro',
   'gpt-5',
   'gpt-5-mini',
+  'openai/gpt-5-mini',
   'o3-mini',
 ]);
 
@@ -162,7 +163,7 @@ export const KNOWN_PROVIDERS: ProviderSpec[] = [
     defaultModel: 'deepseek/deepseek-v4-flash',
     supportsKeyPool: true,
     docUrl: 'https://openrouter.ai',
-    popularModels: ['deepseek/deepseek-v4-flash', 'anthropic/claude-sonnet-5-5', 'openai/gpt-5-mini', 'meta-llama/llama-3.3-70b-instruct'],
+    popularModels: ['deepseek/deepseek-v4-flash', 'anthropic/claude-sonnet-5-5', 'openai/gpt-6.1-terra', 'meta-llama/llama-3.3-70b-instruct'],
   },
   {
     id: 'custom',

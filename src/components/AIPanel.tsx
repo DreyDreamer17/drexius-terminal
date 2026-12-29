@@ -610,6 +610,7 @@ export function AIPanel({
         }
         const merged = Array.from(map.values());
         if (!mounted) return;
+        let finalConfigs = merged;
         configsRef.current = merged;
         setConfigs(merged);
         if (vaultOk) {
@@ -620,25 +621,31 @@ export function AIPanel({
             const spec = KNOWN_PROVIDERS.find((p) => p.id === cfgItem.providerId);
             const staleCache = (cfgItem.modelsCache ?? []).some((m) => RETIRED_MODELS.has(m));
             if (!spec || !(RETIRED_MODELS.has(cfgItem.selectedModel) || staleCache)) continue;
+            const nextSelected = RETIRED_MODELS.has(cfgItem.selectedModel)
+              ? spec.defaultModel
+              : cfgItem.selectedModel;
             let cache = (cfgItem.modelsCache ?? []).filter((m) => !RETIRED_MODELS.has(m));
-            if (cache.length === 0) cache = spec.popularModels;
+            if (cache.length === 0) cache = [...spec.popularModels];
+            if (nextSelected && !cache.includes(nextSelected)) {
+              cache = [nextSelected, ...cache];
+            }
             const fixed: AiProviderConfig = {
               ...cfgItem,
-              selectedModel: RETIRED_MODELS.has(cfgItem.selectedModel) ? spec.defaultModel : cfgItem.selectedModel,
+              selectedModel: nextSelected,
               modelsCache: cache,
             };
             map.set(fixed.providerId, fixed);
             bridge.saveAiConfig(fixed).catch(() => {});
           }
-          const migrated = Array.from(map.values());
-          configsRef.current = migrated;
-          setConfigs(migrated);
+          finalConfigs = Array.from(map.values());
+          configsRef.current = finalConfigs;
+          setConfigs(finalConfigs);
         } else {
           // Do NOT enable saving: cached configs have no API keys and would overwrite the vault.
           toast('Could not read AI settings from the vault; edits are disabled until reload');
         }
         try {
-          localStorage.setItem('drx.ai.configs', JSON.stringify(sanitizeConfigsForStorage(merged)));
+          localStorage.setItem('drx.ai.configs', JSON.stringify(sanitizeConfigsForStorage(finalConfigs)));
         } catch {}
 
         const activeId = await bridge.getActiveAiProvider();
